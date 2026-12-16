@@ -58,7 +58,7 @@ const PortalGallery = lazy(() => import("./pages/portal/PortalGallery"));
 const EventQRCode = lazy(() => import("./pages/portal/events/EventQRCode"));
 const InvitationTemplates = lazy(() => import("./pages/portal/InvitationTemplates"));
 const Billing = lazy(() => import("./pages/portal/Billing"));
-const ComingSoon = lazy(() => import("./pages/portal/ComingSoon"));
+const Notifications = lazy(() => import("./pages/portal/Notifications"));
 const PaymentSuccess = lazy(() => import("./pages/payment/PaymentSuccess"));
 const PaymentCancelled = lazy(() => import("./pages/payment/PaymentCancelled"));
 const PaymentTopupSuccess = lazy(() => import("./pages/payment/PaymentTopupSuccess"));
@@ -212,6 +212,9 @@ function AppRoutes() {
         />
         <Route path="verify-mobile" element={<VerifyMobile />} />
 
+        {/* SMS links use ?t=<token> (the shape whitelisted with DLT); older links
+            and WhatsApp / email use /respond/<token>. Both open the same page. */}
+        <Route path="respond" element={<RespondToInvitation />} />
         <Route path="respond/:token" element={<RespondToInvitation />} />
 
         <Route path="scan/:token" element={<ScanEvent />} />
@@ -289,15 +292,8 @@ function AppRoutes() {
           {/* The Gallery hub: every event with its photos and videos (including photographers' uploads). */}
           <Route path="gallery" element={<PortalGallery />} />
           <Route path="settings" element={<AccountSettings />} />
-          <Route
-            path="notifications"
-            element={
-              <ComingSoon
-                title="Notifications"
-                description="Your notifications will show up here once the notifications system is live."
-              />
-            }
-          />
+          {/* Guests' reasons for not coming. */}
+          <Route path="notifications" element={<Notifications />} />
         </Route>
 
         {nativeApp ? (

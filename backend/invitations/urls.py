@@ -8,6 +8,7 @@ from .views import (
     EventInvitationListView,
     EventStandardFieldDefaultsView,
     InvitationPreviewView,
+    InvitationReportAdjustmentsView,
     InvitationReportPdfView,
     InvitationReportView,
     InvitationTemplateListView,
@@ -83,6 +84,11 @@ urlpatterns = [
         "events/<int:event_id>/invitations/report/",
         InvitationReportView.as_view(),
         name="invitation-report",
+    ),
+    path(
+        "events/<int:event_id>/invitations/report/adjustments/",
+        InvitationReportAdjustmentsView.as_view(),
+        name="invitation-report-adjustments",
     ),
     path(
         "events/<int:event_id>/invitations/report/pdf/",

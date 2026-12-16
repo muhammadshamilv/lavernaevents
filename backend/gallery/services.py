@@ -123,6 +123,73 @@ def _require_gallery_plan(organizer, uploaded_by):
 # Upload
 # ---------------------------------------------------------------------
 
+# Image.info entries that describe how to draw the picture. Everything else
+# (EXIF with GPS, XMP, IPTC, comments, text chunks) is dropped.
+_KEEP_INFO = ("icc_profile", "transparency", "duration", "loop", "background")
+_METADATA_INFO = ("exif", "xmp", "XML:com.adobe.xmp", "comment", "photoshop")
+
+
+def strip_image_metadata(file):
+    """Return `file` without location or camera metadata.
+
+    Gallery originals are public, and phone photos carry GPS coordinates.
+    A clean file is returned untouched (no quality loss). Otherwise the image
+    is re-saved in the same format, with its orientation applied to the pixels
+    and its ICC colour profile kept.
+
+    Videos are NOT stripped (that needs ffmpeg), so they can still carry
+    location data.
+    """
+
+    from PIL import Image, ImageOps
+
+    try:
+        file.seek(0)
+        image = Image.open(file)
+        image_format = "JPEG" if image.format == "MPO" else image.format
+
+        has_metadata = (
+            bool(image.getexif())
+            or any(key in image.info for key in _METADATA_INFO)
+            or bool(getattr(image, "text", None))
+        )
+
+        if not has_metadata:
+            return file
+
+        options = {}
+
+        if image_format != "JPEG" and getattr(image, "is_animated", False):
+            options["save_all"] = True
+        else:
+            image = ImageOps.exif_transpose(image)
+
+        image.info = {key: value for key, value in image.info.items() if key in _KEEP_INFO}
+
+        if image.info.get("icc_profile"):
+            options["icc_profile"] = image.info["icc_profile"]
+
+        if image_format == "JPEG":
+            options["quality"] = 95
+        elif image_format == "WEBP":
+            file.seek(0)
+            options.update(quality=95, lossless=b"VP8L" in file.read())
+
+        buffer = io.BytesIO()
+        image.save(buffer, format=image_format, **options)
+
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        # Never fall back to storing the original: it may contain GPS data.
+        raise GalleryError(
+            "That file isn't a valid image. Please check it and try again.",
+            code="invalid_image",
+        )
+    finally:
+        file.seek(0)
+
+    return ContentFile(buffer.getvalue(), name=getattr(file, "name", None))
+
+
 def _check_image_and_make_thumbnail(file) -> ContentFile:
     """Confirm the upload really is an image (the extension alone can be
     anything) and build its thumbnail."""
@@ -142,6 +209,7 @@ def _check_image_and_make_thumbnail(file) -> ContentFile:
 
         image = ImageOps.exif_transpose(image).convert("RGB")
         image.thumbnail((THUMBNAIL_EDGE, THUMBNAIL_EDGE))
+        image.info = {key: value for key, value in image.info.items() if key == "icc_profile"}
 
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG", quality=80, optimize=True)
@@ -201,6 +269,14 @@ def upload_media(
 
     # Images are always verified; the thumbnail is only used when the client sent none.
     generated_thumbnail = _check_image_and_make_thumbnail(file) if is_image else None
+
+    if is_image:
+        file = strip_image_metadata(file)
+        size = getattr(file, "size", None) or size  # quota counts what is stored
+
+    if thumbnail is not None:
+        # A client-made thumbnail is re-encoded too, so it carries no metadata.
+        thumbnail = _check_image_and_make_thumbnail(thumbnail)
 
     User = get_user_model()
 

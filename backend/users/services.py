@@ -19,6 +19,7 @@ import logging
 from datetime import timedelta
 
 from decouple import config
+from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.utils import timezone
@@ -88,7 +89,13 @@ def find_user_by_identifier(identifier: str) -> User | None:
 def _delivery_modes() -> list[str]:
     raw = config("OTP_DELIVERY", default="console")
 
-    return [mode.strip().lower() for mode in raw.split(",") if mode.strip()]
+    modes = [mode.strip().lower() for mode in raw.split(",") if mode.strip()]
+
+    if "console" in modes and not settings.OTP_CONSOLE_ALLOWED:
+        logger.warning("OTP_DELIVERY mode 'console' is ignored when DEBUG is False.")
+        modes.remove("console")
+
+    return modes
 
 
 def _send_otp_console(user: User, message: str, subject: str, code: str) -> None:

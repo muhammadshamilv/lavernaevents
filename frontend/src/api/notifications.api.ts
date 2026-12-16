@@ -3,7 +3,10 @@ import type { ApiResponse, PaginatedResponse, PaginationMeta } from "@/types/api
 import type {
   BulkSendBatchResult,
   BulkSendPayload,
+  MarkNotificationsReadPayload,
+  MarkNotificationsReadResult,
   NotificationLog,
+  OrganizerNotification,
   SendActiveTemplatePayload,
 } from "@/types/notification.types";
 
@@ -84,6 +87,44 @@ export async function sendReminder(
 export async function sendPendingWhatsAppReminder(pendingId: number): Promise<NotificationLog> {
   const { data } = await apiClient.post<ApiResponse<NotificationLog>>(
     `/pending-whatsapp-reminders/${pendingId}/send/`
+  );
+
+  return data.data;
+}
+
+// --------------------------------------------------
+// Organizer Notifications page (guest decline reasons)
+// --------------------------------------------------
+
+export interface OrganizerNotificationsPage {
+  notifications: OrganizerNotification[];
+  pagination: PaginationMeta;
+}
+
+export async function getOrganizerNotifications(
+  page = 1,
+  unreadOnly = false
+): Promise<OrganizerNotificationsPage> {
+  const { data } = await apiClient.get<PaginatedResponse<OrganizerNotification>>("/notifications/", {
+    params: { page, ...(unreadOnly ? { unread: 1 } : {}) },
+  });
+
+  return { notifications: data.data, pagination: data.pagination };
+}
+
+/** One lightweight request for the unread badge. */
+export async function getUnreadNotificationCount(): Promise<number> {
+  const { data } = await apiClient.get<ApiResponse<{ count: number }>>("/notifications/unread-count/");
+
+  return data.data.count;
+}
+
+export async function markNotificationsRead(
+  payload: MarkNotificationsReadPayload
+): Promise<MarkNotificationsReadResult> {
+  const { data } = await apiClient.post<ApiResponse<MarkNotificationsReadResult>>(
+    "/notifications/mark-read/",
+    payload
   );
 
   return data.data;

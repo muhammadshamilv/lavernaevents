@@ -221,6 +221,13 @@ export interface CategoryReportBreakdown {
   category_name: string;
   send_summary: SendSummary;
   rsvp_summary: RsvpSummary;
+  /** Headcount straight from the guest list. */
+  headcount_actual: number;
+  /** The organizer's manual change (+ or -); 0 when none. */
+  headcount_adjustment: number;
+  /** What the report shows: actual + adjustment, never below 0. */
+  headcount_adjusted: number;
+  adjustment_note: string;
 }
 
 export interface GuestReportRow {
@@ -238,9 +245,27 @@ export interface InvitationReport {
   event_id: number;
   event_name: string;
   total_guests: number;
+  /** Real headcount from the guest list. */
   total_expected_headcount: number;
+  /** Sum of the organizer's manual changes. */
+  total_adjustment: number;
+  /** Real headcount plus the manual changes - the number the PDF shows. */
+  total_expected_headcount_adjusted: number;
+  has_adjustments: boolean;
   send_summary: SendSummary;
   rsvp_summary: RsvpSummary;
   category_breakdown: CategoryReportBreakdown[];
   guest_details: GuestReportRow[];
+}
+
+/** One category's manual headcount change; category_id null = Uncategorized. */
+export interface ReportAdjustmentInput {
+  category_id: number | null;
+  /** + adds people, - removes; 0 clears the change. */
+  delta: number;
+  note?: string;
+}
+
+export interface SaveReportAdjustmentsPayload {
+  adjustments: ReportAdjustmentInput[];
 }

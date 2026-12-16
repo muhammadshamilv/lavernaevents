@@ -6,8 +6,10 @@ from django.db.models import Count, F, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.db.models.functions import TruncDate
 from django.utils import timezone
+from common.file_cleanup import delete_files_on_commit, event_files, stored_files
 from events.models import Event
 from gallery.models import GalleryMedia
+from invitations.models import InvitationTemplate
 from memberships.models import MembershipPlan, Subscription
 from memberships.topup_models import PlatformChannelPool, PlatformPoolTopup, TopupPurchase
 from payments.models import Payment
@@ -146,8 +148,8 @@ def unsuspend_user(actor, user: User) -> User:
 
 def delete_user(actor, user: User) -> None:
     """Permanently delete an account and everything that belongs to it
-    (events, guests, gallery rows ...). The uploaded gallery files are
-    removed from storage afterwards so they don't linger and cost money."""
+    (events, guests, gallery rows ...). Their stored files are removed after
+    the commit so they don't stay publicly reachable."""
 
     if actor.pk == user.pk:
         raise AdminError("You can't delete your own account.", code="cannot_modify_self")
@@ -155,29 +157,25 @@ def delete_user(actor, user: User) -> None:
     if _is_active_admin(user) and not _other_active_admins_exist(user.pk):
         raise AdminError("This is the last active admin, so it can't be deleted.", code="last_admin")
 
-    stored = [
-        (field.storage, field.name)
-        for media in GalleryMedia.objects.filter(event__organizer=user)
-        for field in (media.file, media.thumbnail)
-        if field and field.name
-    ]
-
     try:
         with transaction.atomic():
+            files = (
+                event_files(Event.objects.filter(organizer=user))
+                + stored_files(User.objects.filter(pk=user.pk), "profile_image")
+                + stored_files(
+                    InvitationTemplate.objects.filter(owner=user), "preview_image", "background_image"
+                )
+            )
+            user_pk = user.pk
             user.delete()
+            delete_files_on_commit(files)
     except ProtectedError:
         raise AdminError(
-            "This user has records that must be kept (for example payments). Suspend the account instead.",
+            "This user has payment or other records that must be kept. Suspend the account instead.",
             code="in_use",
         )
 
-    logger.info("Admin %s deleted user %s.", actor.pk, user.pk)
-
-    for storage, name in stored:
-        try:
-            storage.delete(name)
-        except Exception:
-            logger.warning("Could not remove file %s after deleting a user.", name, exc_info=True)
+    logger.info("Admin %s deleted user %s.", actor.pk, user_pk)
 
 
 # --------------------------------------------------

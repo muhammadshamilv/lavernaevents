@@ -19,4 +19,4 @@ else
 fi
 
 python manage.py collectstatic --no-input
-python manage.py migrate --no-input
+# Migrations run at start-up, not at build time: see docs/11_DEPLOYMENT_NOTES.md

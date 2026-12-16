@@ -69,3 +69,34 @@ export interface BulkSendBatchResult {
   stopped_reason: string;
   not_attempted: number;
 }
+
+// --------------------------------------------------
+// Organizer Notifications page (guest decline reasons)
+// --------------------------------------------------
+
+export type OrganizerNotificationKind = "DECLINE_REASON";
+
+export interface OrganizerNotification {
+  id: number;
+  kind: OrganizerNotificationKind;
+  event: number;
+  event_name: string;
+  guest: number;
+  guest_name: string;
+  guest_category: string | null;
+  /** The guest's own words. */
+  message: string;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+  /** Moves forward when the guest edits their reason. */
+  updated_at: string;
+}
+
+/** Tell the server which notifications were read: some ids, or all of them. */
+export type MarkNotificationsReadPayload = { ids: number[] } | { all: true };
+
+export interface MarkNotificationsReadResult {
+  updated: number;
+  unread_count: number;
+}

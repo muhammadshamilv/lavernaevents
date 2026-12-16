@@ -14,6 +14,7 @@ from guests.models import Guest
 from invitations.models import ActiveFilledTemplate, Invitation, InvitationSend
 from invitations.services import (
     InvitationError,
+    card_filename,
     format_event_time,
     generate_response_token,
     get_active_filled_template,
@@ -23,6 +24,7 @@ from invitations.services import (
 from memberships.services import release_send_quota, reserve_send_quota
 from memberships.utils import LimitExceededError
 
+from .dlt import dlt_alphanumeric, join_variable_values
 from .models import NotificationLog
 
 
@@ -59,12 +61,21 @@ BULK_STOP_CODES = {
 # Links and message text
 # ---------------------------------------------------------------------
 
-def build_response_link(response_token: str) -> str:
-    """Build the guest-facing secure response link for Accept/Reject/Maybe."""
+def build_response_link(response_token: str, query_style: bool = False) -> str:
+    """Build the guest-facing secure response link for Accept/Reject/Maybe.
+
+    The normal link is <base>/<token> (WhatsApp, email). SMS uses the query
+    style <base>?t=<token>, because that is the shape registered for the
+    DLT CTA whitelist (https://<domain>/respond?). The page accepts both,
+    so links that were already sent keep working.
+    """
 
     frontend_url = (
         getattr(settings, "FRONTEND_GUEST_RESPONSE_URL", "") or "http://localhost:5173/respond"
     ).rstrip("/")
+
+    if query_style:
+        return f"{frontend_url}?t={response_token}"
 
     return f"{frontend_url}/{response_token}"
 
@@ -368,7 +379,11 @@ def _build_message_for_channel(invitation: Invitation, channel: str, is_reminder
     response_link = build_response_link(invitation.response_token)
 
     if channel == NotificationLog.Channel.SMS:
-        return build_sms_text(invitation, response_link, is_reminder)
+        return build_sms_text(
+            invitation,
+            build_response_link(invitation.response_token, query_style=True),
+            is_reminder,
+        )
 
     if channel == NotificationLog.Channel.VOICE_CALL:
         return build_voice_message(invitation)
@@ -692,8 +707,12 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
     """Send the SMS through Fast2SMS (Indian numbers).
 
     FAST2SMS_ROUTE=dlt (default, production): uses the DLT-approved
-    sender id + template id; the template variables are filled from
+    sender id + Fast2SMS message id; the template variables are filled from
     FAST2SMS_VARIABLES (default "name,event,date,link", in template order).
+    Reminders use FAST2SMS_REMINDER_TEMPLATE_ID / FAST2SMS_REMINDER_VARIABLES
+    when those are set, and otherwise the invitation template as before.
+    Names go into {#alphanumeric#} slots, so they are cleaned and cut to
+    40 characters first; the link is the query style registered with DLT.
     FAST2SMS_ROUTE=q (quick route, no DLT, for testing): sends free text.
     """
 
@@ -703,6 +722,11 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
     route = config("FAST2SMS_ROUTE", default="dlt").strip().lower()
     sender_id = config("FAST2SMS_SENDER_ID", default="")
     template_id = config("FAST2SMS_TEMPLATE_ID", default="")
+    variable_names = config("FAST2SMS_VARIABLES", default="name,event,date,link")
+
+    if is_reminder:
+        template_id = config("FAST2SMS_REMINDER_TEMPLATE_ID", default="") or template_id
+        variable_names = config("FAST2SMS_REMINDER_VARIABLES", default="") or variable_names
 
     if not api_key or (route == "dlt" and not (sender_id and template_id)):
         log.status = NotificationLog.Status.FAILED
@@ -715,7 +739,7 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
         )
 
     event = invitation.event
-    response_link = build_response_link(invitation.response_token)
+    response_link = build_response_link(invitation.response_token, query_style=True)
 
     # Fast2SMS only delivers to Indian numbers and wants the 10-digit
     # national number, no country code.
@@ -737,20 +761,20 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
 
     if route == "dlt":
         values = {
-            "name": guest.name,
-            "event": event.name,
+            "name": dlt_alphanumeric(guest.name, fallback="Guest"),
+            "event": dlt_alphanumeric(event.name, fallback="our event"),
             "date": event.event_date.strftime("%d %b %Y"),
             "time": format_event_time(event),
-            "venue": event.venue_name or "",
+            "venue": dlt_alphanumeric(event.venue_name or ""),
             "link": response_link,
         }
-        order = [v.strip() for v in config("FAST2SMS_VARIABLES", default="name,event,date,link").split(",") if v.strip()]
+        order = [v.strip() for v in variable_names.split(",") if v.strip()]
 
         payload = {
             "route": "dlt",
             "sender_id": sender_id,
             "message": template_id,
-            "variables_values": "|".join(str(values.get(k, "")) for k in order),
+            "variables_values": join_variable_values(values.get(k, "") for k in order),
             "flash": 0,
             "numbers": number,
         }
@@ -988,7 +1012,7 @@ def _attach_invitation_image(invitation: Invitation, active: ActiveFilledTemplat
             invitation.image_file.delete(save=False)
 
         invitation.image_file.save(
-            f"invitation_{invitation.pk}.jpg",
+            card_filename(),
             image_content,
             save=True,
         )

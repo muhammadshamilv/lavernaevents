@@ -57,6 +57,7 @@ class GuestSerializer(serializers.ModelSerializer):
             "channel_status",
             "response_status",
             "responded_at",
+            "decline_reason",
             "notes",
             "created_at",
             "updated_at",
@@ -68,6 +69,7 @@ class GuestSerializer(serializers.ModelSerializer):
             "channel_status",
             "response_status",
             "responded_at",
+            "decline_reason",
             "created_at",
             "updated_at",
         )

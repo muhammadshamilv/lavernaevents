@@ -12,7 +12,8 @@ class Payment(TimeStampedModel):
 
     user = models.ForeignKey(
         "users.User",
-        on_delete=models.CASCADE,
+        # Financial records are kept: suspend the user instead of deleting.
+        on_delete=models.PROTECT,
         related_name="payments",
     )
 

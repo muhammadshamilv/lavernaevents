@@ -12,7 +12,13 @@ from rest_framework.views import APIView
 from django.http import HttpResponse
 
 from .report_pdf import render_report_pdf
-from .reports import build_full_report
+from .report_serializers import SaveReportAdjustmentsSerializer
+from .reports import (
+    ReportAdjustmentError,
+    build_full_report,
+    reset_report_adjustments,
+    set_report_adjustments,
+)
 
 from .models import Invitation, InvitationTemplate, PendingWhatsAppReminder, ReminderSchedule
 from .serializers import (
@@ -742,3 +748,91 @@ class InvitationReportPdfView(APIView):
         response["Content-Disposition"] = f'attachment; filename="{safe_name}-invitation-report.pdf"'
 
         return response
+
+
+class InvitationReportAdjustmentsView(APIView):
+    """Organizer's manual headcount changes on the report.
+
+    PUT    save changes for the categories listed (0 clears one); returns
+           the refreshed report.
+    DELETE reset every manual change for the event; returns the refreshed
+           report.
+
+    The guest list is never touched - adjustments live in their own table.
+    """
+
+    permission_classes = [IsAuthenticated, IsOrganizer]
+
+    @staticmethod
+    def _owned_event(request, event_id):
+        from events.models import Event
+
+        return Event.objects.filter(pk=event_id, organizer=request.user).first()
+
+    @staticmethod
+    def _not_found():
+        return Response(
+            {
+                "success": False,
+                "message": "Event not found.",
+                "errors": {"event": ["No event found with this ID."]},
+            },
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    def put(self, request, event_id):
+        event = self._owned_event(request, event_id)
+
+        if event is None:
+            return self._not_found()
+
+        serializer = SaveReportAdjustmentsSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "success": False,
+                    "message": "Invalid adjustments.",
+                    "errors": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            set_report_adjustments(event, serializer.validated_data["adjustments"])
+
+        except ReportAdjustmentError as error:
+            return Response(
+                {
+                    "success": False,
+                    "message": error.message,
+                    "errors": {"adjustments": [error.message]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {
+                "success": True,
+                "message": "Report updated.",
+                "data": build_full_report(event),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, event_id):
+        event = self._owned_event(request, event_id)
+
+        if event is None:
+            return self._not_found()
+
+        reset_report_adjustments(event)
+
+        return Response(
+            {
+                "success": True,
+                "message": "Report reset to the real guest numbers.",
+                "data": build_full_report(event),
+            },
+            status=status.HTTP_200_OK,
+        )

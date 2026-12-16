@@ -5,6 +5,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
+from common.file_cleanup import delete_files_on_commit, event_files
 from memberships.utils import LimitExceededError, check_event_limit
 
 from .models import Event
@@ -147,13 +148,10 @@ def update_event(event: Event, validated_data: dict) -> Event:
 
 
 def delete_event(event: Event) -> None:
-    """Permanently delete an event (guests, invitations etc. cascade) and its
-    cover image file."""
-
-    cover_name = event.cover_image.name if event.cover_image else None
-    storage = event.cover_image.storage
+    """Permanently delete an event (guests, invitations etc. cascade), and
+    after the commit its cover image, gallery files and invitation cards."""
 
     with transaction.atomic():
+        files = event_files(Event.objects.filter(pk=event.pk))
         event.delete()
-
-    _delete_stored_file(storage, cover_name)
+        delete_files_on_commit(files)

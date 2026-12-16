@@ -1,5 +1,10 @@
 from django.urls import path
 
+from .inbox_views import (
+    MarkNotificationsReadView,
+    NotificationUnreadCountView,
+    OrganizerNotificationListView,
+)
 from .views import (
     EventNotificationLogListView,
     MarkWhatsAppSentView,
@@ -13,6 +18,22 @@ from .views import (
 )
 
 urlpatterns = [
+    # Organizer Notifications page (guest decline reasons).
+    path(
+        "notifications/",
+        OrganizerNotificationListView.as_view(),
+        name="organizer-notification-list",
+    ),
+    path(
+        "notifications/unread-count/",
+        NotificationUnreadCountView.as_view(),
+        name="organizer-notification-unread-count",
+    ),
+    path(
+        "notifications/mark-read/",
+        MarkNotificationsReadView.as_view(),
+        name="organizer-notification-mark-read",
+    ),
     path(
         "events/<int:event_pk>/send-invitation/",
         SendInvitationView.as_view(),

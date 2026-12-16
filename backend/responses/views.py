@@ -129,6 +129,7 @@ class InvitationResponsePageView(APIView):
             "invitation_image": _file_url(request, invitation.image_file),
             "accent_color": schedule["accent_color"],
             "response_status": guest.response_status,
+            "decline_reason": guest.decline_reason,
             "already_responded": guest.response_status != Guest.ResponseStatus.PENDING,
             "responses_open": responses_open(event),
             "is_cancelled": event.status == event.Status.CANCELLED,
@@ -175,6 +176,7 @@ class InvitationResponsePageView(APIView):
             guest = submit_guest_response(
                 response_token=response_token,
                 response_value=serializer.validated_data["response"],
+                reason=serializer.validated_data.get("reason", ""),
             )
 
         except ResponseError as error:
@@ -186,6 +188,7 @@ class InvitationResponsePageView(APIView):
                 "message": "Thank you! Your response has been recorded.",
                 "data": {
                     "response_status": guest.response_status,
+                    "decline_reason": guest.decline_reason,
                 },
             },
             status=status.HTTP_200_OK,

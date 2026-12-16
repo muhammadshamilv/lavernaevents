@@ -26,6 +26,9 @@ class InvitationPublicSerializer(serializers.Serializer):
     invitation_image = serializers.CharField(allow_null=True)
     accent_color = serializers.CharField(allow_blank=True)
     response_status = serializers.CharField()
+    # The reason this guest gave for not coming ("" if none). It is their
+    # own answer, shown back to them so they can edit it.
+    decline_reason = serializers.CharField(allow_blank=True, required=False, default="")
     already_responded = serializers.BooleanField()
     # False once the event is cancelled or completed.
     responses_open = serializers.BooleanField()
@@ -40,4 +43,12 @@ class SubmitResponseSerializer(serializers.Serializer):
     response = serializers.ChoiceField(
         choices=["ACCEPTED", "REJECTED", "MAYBE"],
         required=True,
+    )
+    # Optional note for the host, only kept when the answer is REJECTED.
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=300,
+        trim_whitespace=True,
     )

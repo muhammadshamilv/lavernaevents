@@ -111,6 +111,15 @@ class Guest(TimeStampedModel):
         blank=True,
     )
 
+    # Optional note the guest leaves when they decline (max 300 chars).
+    # Cleared again if the guest later changes their answer.
+    decline_reason = models.CharField(
+        max_length=300,
+        blank=True,
+        default="",
+        help_text="Why the guest can't come. Only set while the response is Rejected.",
+    )
+
     class Meta:
         db_table = "guests"
         ordering = ["-created_at"]

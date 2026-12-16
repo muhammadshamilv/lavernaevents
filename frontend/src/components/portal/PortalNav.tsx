@@ -20,7 +20,22 @@ import Logo from "@/components/brand/Logo";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuthStore } from "@/stores/auth.store";
 import { useLogoutMutation } from "@/queries/useAuthQueries";
+import { useUnreadNotificationCount } from "@/queries/useNotificationQueries";
 import { cn } from "@/lib/utils";
+
+// Pink count shown next to "Notifications" when guests have left new reasons.
+function UnreadBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+
+  return (
+    <span
+      className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--brand-pink)] px-1.5 text-[11px] font-bold text-white"
+      aria-label={`${count} unread`}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
 
 // Closes an overlay when Escape is pressed.
 function useEscapeToClose(open: boolean, onClose: () => void) {
@@ -62,6 +77,7 @@ function AccountBlock({ onNavigate }: { onNavigate?: () => void }) {
   const logoutMutation = useLogoutMutation();
 
   const initial = user?.full_name?.trim()?.[0]?.toUpperCase() ?? "?";
+  const { data: unread = 0 } = useUnreadNotificationCount();
 
   const handleLogout = () => {
     onNavigate?.();
@@ -70,6 +86,12 @@ function AccountBlock({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <>
+      <NavLink to="/portal/notifications" className={navLinkClass} onClick={onNavigate}>
+        <Bell className="h-4 w-4" />
+        <span className="flex-1">Notifications</span>
+        <UnreadBadge count={unread} />
+      </NavLink>
+
       <NavLink to="/portal/settings" className={navLinkClass} onClick={onNavigate}>
         <Settings className="h-4 w-4" />
         Settings
@@ -134,6 +156,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
   const { pathname } = useLocation();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const initial = user?.full_name?.trim()?.[0]?.toUpperCase() ?? "?";
+  const { data: unread = 0 } = useUnreadNotificationCount();
 
   useEscapeToClose(open, onClose);
 
@@ -230,16 +253,15 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
                 <span className="flex-1">Account settings</span>
                 <ChevronRight className="h-4 w-4 text-slate-300" />
               </NavLink>
-              <div
-                aria-disabled="true"
-                className="flex min-h-12 items-center gap-3 rounded-2xl px-3 text-sm font-semibold text-slate-400"
-              >
+              <NavLink to="/portal/notifications" className={rowClass}>
                 <Bell className="h-5 w-5" />
                 <span className="flex-1">Notifications</span>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                  Soon
-                </span>
-              </div>
+                {unread > 0 ? (
+                  <UnreadBadge count={unread} />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-slate-300" />
+                )}
+              </NavLink>
 
               <p className="px-3 pb-1.5 pt-4 text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
                 Shortcuts
@@ -280,6 +302,7 @@ export function PortalTopBar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const { user } = useAuthStore();
   const initial = user?.full_name?.trim()?.[0]?.toUpperCase() ?? "?";
+  const { data: unread = 0 } = useUnreadNotificationCount();
   const close = () => setMenuOpen(false);
 
   return (
@@ -294,9 +317,15 @@ export function PortalTopBar() {
           aria-label="Open menu"
           aria-haspopup="dialog"
           aria-expanded={menuOpen}
-          className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--brand-navy)] transition-colors hover:bg-slate-100 active:scale-95"
+          className="relative flex h-10 w-10 items-center justify-center rounded-full text-[var(--brand-navy)] transition-colors hover:bg-slate-100 active:scale-95"
         >
           <Menu className="h-6 w-6" />
+          {unread > 0 && (
+            <span
+              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[var(--brand-pink)]"
+              aria-hidden="true"
+            />
+          )}
         </button>
 
         <Link to="/portal" aria-label="LavernaEvents dashboard">

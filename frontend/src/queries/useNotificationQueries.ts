@@ -2,6 +2,9 @@ import { useCallback, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getEventNotificationLogs,
+  getOrganizerNotifications,
+  getUnreadNotificationCount,
+  markNotificationsRead,
   markWhatsAppSent,
   retryNotification,
   sendBulkInvitationBatch,
@@ -15,6 +18,7 @@ import { getApiErrorMessage } from "@/lib/apiError";
 import type {
   BulkSendResultItem,
   BulkSendSelection,
+  MarkNotificationsReadPayload,
   NotificationChannel,
   SendActiveTemplatePayload,
 } from "@/types/notification.types";
@@ -237,4 +241,47 @@ export function useBulkSendInvitations(eventId: number) {
   }, []);
 
   return { start, cancel, reset, progress, isRunning, errorMessage };
+}
+
+// --------------------------------------------------
+// Organizer Notifications page (guest decline reasons)
+// --------------------------------------------------
+
+export const portalNotificationKeys = {
+  all: ["portal-notifications"] as const,
+  list: (page: number, unreadOnly: boolean) =>
+    ["portal-notifications", "list", unreadOnly, page] as const,
+  unreadCount: ["portal-notifications", "unread-count"] as const,
+};
+
+export function useOrganizerNotifications(page: number, unreadOnly: boolean) {
+  return useQuery({
+    queryKey: portalNotificationKeys.list(page, unreadOnly),
+    queryFn: () => getOrganizerNotifications(page, unreadOnly),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Number on the Notifications badge. Light request, re-checked every minute. */
+export function useUnreadNotificationCount() {
+  return useQuery({
+    queryKey: portalNotificationKeys.unreadCount,
+    queryFn: getUnreadNotificationCount,
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+    // A failed badge check must never disturb the page - it just shows no badge.
+    retry: false,
+  });
+}
+
+export function useMarkNotificationsReadMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: MarkNotificationsReadPayload) => markNotificationsRead(payload),
+    onSuccess: (result) => {
+      queryClient.setQueryData(portalNotificationKeys.unreadCount, result.unread_count);
+      queryClient.invalidateQueries({ queryKey: [...portalNotificationKeys.all, "list"] });
+    },
+  });
 }

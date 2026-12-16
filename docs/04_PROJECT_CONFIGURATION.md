@@ -210,7 +210,7 @@ lavernaevents_user
 
 Database Password
 
-lavernaevents123
+change-me-local-password
 
 Database Host
 
@@ -258,7 +258,7 @@ lavernaevents@gmail.com
 
 Password
 
-lavernaevents123
+change-me-local-password
 
 Admin URL
 

@@ -2,10 +2,14 @@ from django.db import transaction
 from django.utils import timezone
 from guests.models import Guest
 from invitations.models import Invitation
+from notifications.models import OrganizerNotification
 
 # A response token is a urlsafe random string; anything much longer is not
 # one of ours, so it is rejected before touching the database.
 MAX_TOKEN_LENGTH = 128
+
+# The most a guest can write when explaining why they cannot come.
+MAX_REASON_LENGTH = 300
 
 
 class ResponseError(Exception):
@@ -57,13 +61,47 @@ VALID_RESPONSES = {
 }
 
 
-def submit_guest_response(response_token: str, response_value: str) -> Guest:
+def clean_reason(value) -> str:
+    """A guest's free text, made safe to store: whitespace and line breaks
+    collapse to single spaces and the length is capped."""
+
+    return " ".join(str(value or "").split())[:MAX_REASON_LENGTH]
+
+
+def _sync_decline_notification(event, guest, reason: str) -> None:
+    """Keep the organizer's Notifications inbox in step with the guest's
+    reason: a new or edited reason shows up as unread, and a reason that no
+    longer applies (the guest changed their answer) disappears."""
+
+    if reason:
+        OrganizerNotification.objects.update_or_create(
+            guest=guest,
+            kind=OrganizerNotification.Kind.DECLINE_REASON,
+            defaults={
+                "organizer_id": event.organizer_id,
+                "event": event,
+                "message": reason,
+                "is_read": False,
+                "read_at": None,
+            },
+        )
+    else:
+        OrganizerNotification.objects.filter(
+            guest=guest, kind=OrganizerNotification.Kind.DECLINE_REASON
+        ).delete()
+
+
+def submit_guest_response(response_token: str, response_value: str, reason: str = "") -> Guest:
     """Record a guest's Accept/Reject/Maybe response using their invitation token.
 
     A guest may change their answer while the event is still open (people
     tap the wrong button, or their plans change). Raises ResponseError if
     the token is invalid, the value is not ACCEPTED/REJECTED/MAYBE, or the
     event is cancelled / completed.
+
+    ``reason`` is an optional note, kept only when the answer is REJECTED:
+    it is stored on the guest and sent to the organizer's Notifications.
+    Any other answer clears it.
 
     The guest row is locked for the update so two quick taps (or two
     devices) cannot interleave, and the same answer sent twice does not
@@ -85,15 +123,28 @@ def submit_guest_response(response_token: str, response_value: str) -> Guest:
         )
 
     new_status = VALID_RESPONSES[response_value]
+    new_reason = clean_reason(reason) if new_status == Guest.ResponseStatus.REJECTED else ""
 
     with transaction.atomic():
         guest = Guest.objects.select_for_update().get(pk=invitation.guest_id)
 
-        if guest.response_status == new_status:
+        status_changed = guest.response_status != new_status
+
+        # Nothing new: same answer and no different reason. (Sending
+        # "decline" again without a reason keeps the reason already given.)
+        if not status_changed and (not new_reason or new_reason == guest.decline_reason):
             return guest
 
-        guest.response_status = new_status
-        guest.responded_at = timezone.now()
-        guest.save(update_fields=["response_status", "responded_at", "updated_at"])
+        update_fields = ["decline_reason", "updated_at"]
+
+        if status_changed:
+            guest.response_status = new_status
+            guest.responded_at = timezone.now()
+            update_fields += ["response_status", "responded_at"]
+
+        guest.decline_reason = new_reason
+        guest.save(update_fields=update_fields)
+
+        _sync_decline_notification(invitation.event, guest, new_reason)
 
     return guest

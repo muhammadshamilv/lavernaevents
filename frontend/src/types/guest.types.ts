@@ -35,6 +35,8 @@ export interface Guest {
   channel_status?: Partial<Record<GuestChannel, ChannelDeliveryStatus>>;
   response_status: ResponseStatus;
   responded_at: string | null;
+  /** Why the guest can't come (only while they have declined). */
+  decline_reason?: string;
   notes: string;
   created_at: string;
   updated_at: string;

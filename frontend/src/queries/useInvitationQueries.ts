@@ -15,12 +15,15 @@ import {
   getPendingWhatsAppReminders,
   getReminderSchedules,
   previewInvitation,
+  resetReportAdjustments,
+  saveReportAdjustments,
   uploadCustomTemplate,
 } from "@/api/invitations.api";
 import type {
   CustomTemplateUploadPayload,
   FillActiveTemplatePayload,
   InvitationPreviewRequest,
+  SaveReportAdjustmentsPayload,
 } from "@/types/invitation.types";
 import type { CreateReminderSchedulePayload } from "@/types/guest.types";
 
@@ -212,5 +215,31 @@ export function useInvitationReport(eventId: number) {
   return useQuery({
     queryKey: ["invitations", "report", eventId] as const,
     queryFn: () => getInvitationReport(eventId),
+  });
+}
+
+// The report query key for one event (shared by the editor below).
+const reportKey = (eventId: number) => ["invitations", "report", eventId] as const;
+
+/** Saves manual headcount changes; the refreshed report replaces the cached one. */
+export function useSaveReportAdjustmentsMutation(eventId: number) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: SaveReportAdjustmentsPayload) => saveReportAdjustments(eventId, payload),
+    onSuccess: (report) => {
+      queryClient.setQueryData(reportKey(eventId), report);
+    },
+  });
+}
+
+export function useResetReportAdjustmentsMutation(eventId: number) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => resetReportAdjustments(eventId),
+    onSuccess: (report) => {
+      queryClient.setQueryData(reportKey(eventId), report);
+    },
   });
 }

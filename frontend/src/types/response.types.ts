@@ -20,6 +20,8 @@ export interface InvitationPublicDetails {
   /** The font colour the organizer picked on the card ("" if automatic). */
   accent_color: string;
   response_status: GuestResponseStatus;
+  /** The reason this guest gave for not coming ("" if none). */
+  decline_reason?: string;
   already_responded: boolean;
   /** False once the organizer cancelled or completed the event. */
   responses_open: boolean;
@@ -30,10 +32,16 @@ export interface InvitationPublicDetails {
   google_calendar_url: string;
 }
 
+/** Longest note a guest can leave for the host when they decline. */
+export const MAX_DECLINE_REASON_LENGTH = 300;
+
 export interface SubmitResponsePayload {
   response: "ACCEPTED" | "REJECTED" | "MAYBE";
+  /** Optional, only kept when the response is REJECTED. */
+  reason?: string;
 }
 
 export interface SubmitResponseResult {
   response_status: GuestResponseStatus;
+  decline_reason?: string;
 }

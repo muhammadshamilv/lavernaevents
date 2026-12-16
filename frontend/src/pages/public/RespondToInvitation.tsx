@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AlertCircle,
+  ArrowLeft,
   CalendarCheck,
   CalendarPlus,
   CalendarClock,
@@ -15,6 +16,7 @@ import {
   MapPin,
   Navigation,
   Pencil,
+  Send,
   Sparkles,
   XCircle,
 } from "lucide-react";
@@ -25,7 +27,7 @@ import { FONT_FAMILY, useInvitationFonts } from "@/lib/invitationFonts";
 import { resolveMediaUrl } from "@/lib/media";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
-import type { GuestResponseStatus } from "@/types/response.types";
+import { MAX_DECLINE_REASON_LENGTH, type GuestResponseStatus } from "@/types/response.types";
 
 // ---------------------------------------------------------------------
 // Event-type themes - colours, heading font and background animation
@@ -427,6 +429,9 @@ function SectionTitle({ children, theme }: { children: ReactNode; theme: Theme }
   );
 }
 
+/** The shape of an invitation token (URL-safe letters, digits, "-" and "_"). */
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{8,128}$/;
+
 /** Only plain http(s) links are allowed into an href (blocks javascript: links). */
 function safeHttpUrl(value: string | null | undefined): string {
   const trimmed = (value ?? "").trim();
@@ -471,7 +476,13 @@ function splitDate(dateStr: string) {
 export default function RespondToInvitation() {
   useInvitationFonts();
 
-  const { token } = useParams<{ token: string }>();
+  const { token: pathToken } = useParams<{ token: string }>();
+  const [searchParams] = useSearchParams();
+
+  // The link is either /respond/<token> or /respond?t=<token> (SMS). A token
+  // taken from the query string must look like one of ours before it is used.
+  const queryToken = searchParams.get("t") ?? "";
+  const token = pathToken || (TOKEN_SHAPE.test(queryToken) ? queryToken : undefined);
 
   const { data: invitation, isLoading, isError, error } = useInvitationByToken(token);
   const submitMutation = useSubmitGuestResponse(token);
@@ -480,6 +491,9 @@ export default function RespondToInvitation() {
   const [selected, setSelected] = useState<"ACCEPTED" | "MAYBE" | "REJECTED" | null>(null);
   // A guest who already answered can open the choices again to change it.
   const [changing, setChanging] = useState(false);
+  // "Can't make it" opens a small box where the guest can say why (optional).
+  const [declining, setDeclining] = useState(false);
+  const [reasonText, setReasonText] = useState("");
   const reduceMotion = useReducedMotion();
   const rsvpRef = useRef<HTMLDivElement>(null);
   const [rsvpVisible, setRsvpVisible] = useState(false);
@@ -494,20 +508,35 @@ export default function RespondToInvitation() {
     return () => observer.disconnect();
   }, [invitation]);
 
-  const handleRespond = (value: "ACCEPTED" | "MAYBE" | "REJECTED") => {
+  const handleRespond = (value: "ACCEPTED" | "MAYBE" | "REJECTED", reason?: string) => {
     setSelected(value);
     setSubmitError(null);
 
     submitMutation.mutate(
-      { response: value },
+      reason ? { response: value, reason } : { response: value },
       {
-        onSuccess: () => setChanging(false),
+        onSuccess: () => {
+          setChanging(false);
+          setDeclining(false);
+        },
         onError: (err) => {
           setSubmitError(getApiErrorMessage(err, "Couldn't submit your response. Please try again."));
           setSelected(null);
         },
       }
     );
+  };
+
+  // Yes / Maybe send straight away. "Can't make it" first opens the reason box.
+  const handleChoose = (value: "ACCEPTED" | "MAYBE" | "REJECTED") => {
+    if (value === "REJECTED") {
+      setSubmitError(null);
+      setReasonText(invitation?.decline_reason ?? "");
+      setDeclining(true);
+      return;
+    }
+
+    handleRespond(value);
   };
 
   if (isLoading) {
@@ -555,6 +584,7 @@ export default function RespondToInvitation() {
   const alreadyResponded = currentStatus !== "PENDING";
   const showThanks = alreadyResponded && !changing;
   const statusCopy = STATUS_COPY[currentStatus];
+  const savedReason = submitMutation.data?.decline_reason ?? invitation.decline_reason ?? "";
   const responsesOpen = invitation.responses_open;
 
   const date = splitDate(invitation.event_date);
@@ -849,6 +879,11 @@ export default function RespondToInvitation() {
                   {statusCopy.message && (
                     <p className="mt-1 max-w-xs text-sm text-slate-500">{statusCopy.message}</p>
                   )}
+                  {currentStatus === "REJECTED" && savedReason && (
+                    <p className="mt-3 max-w-xs break-words rounded-2xl bg-slate-50 px-4 py-2.5 text-sm italic text-slate-600">
+                      &ldquo;{savedReason}&rdquo;
+                    </p>
+                  )}
                   {responsesOpen && (
                     <button
                       type="button"
@@ -875,11 +910,13 @@ export default function RespondToInvitation() {
               ) : (
                 <motion.div key="choices" exit={{ opacity: 0, scale: 0.96 }} className="mt-4">
                   <p className="text-center text-sm text-slate-500">
-                    {changing
-                      ? "Plans changed? Pick your new answer."
-                      : hostName
-                        ? `${hostName} would love to know.`
-                        : "The host would love to know."}
+                    {declining
+                      ? "We're sorry you can't make it."
+                      : changing
+                        ? "Plans changed? Pick your new answer."
+                        : hostName
+                          ? `${hostName} would love to know.`
+                          : "The host would love to know."}
                   </p>
 
                   {submitError && (
@@ -888,50 +925,109 @@ export default function RespondToInvitation() {
                     </p>
                   )}
 
-                  <div className="mt-5 space-y-3" aria-busy={submitMutation.isPending}>
-                    {RESPONSE_OPTIONS.map((option, index) => {
-                      const isPending = submitMutation.isPending && selected === option.value;
+                  {declining ? (
+                    <div className="mt-4">
+                      <label
+                        htmlFor="decline-reason"
+                        className="block text-sm font-semibold text-[var(--brand-navy)]"
+                      >
+                        Tell {hostName || "the host"} why{" "}
+                        <span className="font-normal text-slate-400">(optional)</span>
+                      </label>
+                      <textarea
+                        id="decline-reason"
+                        value={reasonText}
+                        onChange={(e) => setReasonText(e.target.value.slice(0, MAX_DECLINE_REASON_LENGTH))}
+                        maxLength={MAX_DECLINE_REASON_LENGTH}
+                        rows={4}
+                        disabled={submitMutation.isPending}
+                        placeholder="e.g. I'll be travelling that week, but sending my love."
+                        className="mt-2 w-full resize-none rounded-2xl border border-slate-200 bg-white px-4 py-3 text-base text-[var(--brand-navy)] placeholder:text-slate-400 focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200 disabled:opacity-60 sm:text-sm"
+                      />
+                      <p
+                        className={cn(
+                          "mt-1 text-right text-xs",
+                          reasonText.length >= MAX_DECLINE_REASON_LENGTH - 20 ? "text-rose-500" : "text-slate-400"
+                        )}
+                        aria-live="polite"
+                      >
+                        {reasonText.length}/{MAX_DECLINE_REASON_LENGTH}
+                      </p>
 
-                      return (
-                        <motion.button
-                          key={option.value}
-                          type="button"
-                          disabled={submitMutation.isPending}
-                          onClick={() => handleRespond(option.value)}
-                          initial={{ opacity: 0, x: -16 }}
-                          whileInView={{ opacity: 1, x: 0 }}
-                          viewport={{ once: true }}
-                          transition={{ duration: 0.45, delay: 0.1 + index * 0.1 }}
-                          whileTap={{ scale: 0.97 }}
-                          aria-pressed={changing && currentStatus === option.value}
-                          className="group flex w-full items-center gap-4 rounded-2xl border-2 px-4 py-3.5 text-left transition-all hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-60"
-                          style={{
-                            borderColor: changing && currentStatus === option.value ? option.color : `${option.color}40`,
-                            background: `${option.color}0d`,
-                          }}
-                        >
-                          <span
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"
-                            style={{ background: option.color }}
+                      <button
+                        type="button"
+                        disabled={submitMutation.isPending}
+                        onClick={() => handleRespond("REJECTED", reasonText.trim())}
+                        className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold text-white shadow-md transition-transform active:scale-[0.98] disabled:opacity-60"
+                        style={{ background: `linear-gradient(135deg, ${theme.accent}, ${theme.accentDark})` }}
+                      >
+                        {submitMutation.isPending ? (
+                          <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                        ) : (
+                          <Send className="h-4 w-4" />
+                        )}
+                        {reasonText.trim() ? "Send my reply" : "Decline without a reason"}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={submitMutation.isPending}
+                        onClick={() => {
+                          setDeclining(false);
+                          setSubmitError(null);
+                        }}
+                        className="mx-auto mt-2 flex min-h-11 items-center gap-1.5 px-4 text-sm font-medium text-slate-500 active:opacity-70"
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                        Back to answers
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-5 space-y-3" aria-busy={submitMutation.isPending}>
+                      {RESPONSE_OPTIONS.map((option, index) => {
+                        const isPending = submitMutation.isPending && selected === option.value;
+
+                        return (
+                          <motion.button
+                            key={option.value}
+                            type="button"
+                            disabled={submitMutation.isPending}
+                            onClick={() => handleChoose(option.value)}
+                            initial={{ opacity: 0, x: -16 }}
+                            whileInView={{ opacity: 1, x: 0 }}
+                            viewport={{ once: true }}
+                            transition={{ duration: 0.45, delay: 0.1 + index * 0.1 }}
+                            whileTap={{ scale: 0.97 }}
+                            aria-pressed={changing && currentStatus === option.value}
+                            className="group flex w-full items-center gap-4 rounded-2xl border-2 px-4 py-3.5 text-left transition-all hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-60"
+                            style={{
+                              borderColor: changing && currentStatus === option.value ? option.color : `${option.color}40`,
+                              background: `${option.color}0d`,
+                            }}
                           >
-                            {isPending ? (
-                              <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                            ) : (
-                              <option.icon className="h-6 w-6" />
-                            )}
-                          </span>
-                          <span className="flex-1">
-                            <span className="block text-base font-semibold text-[var(--brand-navy)]">
-                              {option.label}
+                            <span
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"
+                              style={{ background: option.color }}
+                            >
+                              {isPending ? (
+                                <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                              ) : (
+                                <option.icon className="h-6 w-6" />
+                              )}
                             </span>
-                            <span className="block text-xs text-slate-500">{option.hint}</span>
-                          </span>
-                        </motion.button>
-                      );
-                    })}
-                  </div>
+                            <span className="flex-1">
+                              <span className="block text-base font-semibold text-[var(--brand-navy)]">
+                                {option.label}
+                              </span>
+                              <span className="block text-xs text-slate-500">{option.hint}</span>
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                  {changing && (
+                  {changing && !declining && (
                     <button
                       type="button"
                       disabled={submitMutation.isPending}

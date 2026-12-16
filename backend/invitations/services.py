@@ -3,6 +3,7 @@ import io
 import logging
 import re
 import secrets
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -536,6 +537,13 @@ def _compose_invitation_image(
     return ContentFile(buffer.read())
 
 
+def card_filename() -> str:
+    """A random file name for a rendered card. Cards sit in a public bucket and
+    show guest names and venues, so the name must not be guessable."""
+
+    return f"{uuid.uuid4().hex}.jpg"
+
+
 def _render_invitation_image(template: InvitationTemplate, event, guest, extra_context: dict | None = None) -> ContentFile:
     """Render an invitation image from live event data (legacy per-guest
     path). The main send flow uses render_active_template_image."""
@@ -655,7 +663,7 @@ def get_or_create_invitation(event, guest, template_id, organizer) -> Invitation
         try:
             image_content = _render_invitation_image(template, event, guest)
             invitation.image_file.save(
-                f"invitation_{invitation.pk}.jpg",
+                card_filename(),
                 image_content,
                 save=True,
             )

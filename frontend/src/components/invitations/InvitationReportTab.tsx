@@ -1,9 +1,26 @@
 import { useState } from "react";
-import { BarChart3, Download, ListChecks, Send, Users } from "lucide-react";
+import { motion } from "framer-motion";
+import {
+  BarChart3,
+  Download,
+  ListChecks,
+  Minus,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Users,
+} from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useInvitationReport } from "@/queries/useInvitationQueries";
+import {
+  useInvitationReport,
+  useResetReportAdjustmentsMutation,
+  useSaveReportAdjustmentsMutation,
+} from "@/queries/useInvitationQueries";
 import { downloadInvitationReportPdf } from "@/api/invitations.api";
 import { toastStore } from "@/stores/toast.store";
 import { getApiErrorMessage } from "@/lib/apiError";
@@ -12,6 +29,7 @@ import { IconChip } from "@/components/portal/PortalUI";
 import type {
   CategoryReportBreakdown,
   InvitationChannel,
+  InvitationReport,
   RsvpSummary,
   SendSummary,
 } from "@/types/invitation.types";
@@ -96,6 +114,258 @@ function RsvpSummaryTable({ summary }: { summary: RsvpSummary }) {
   );
 }
 
+function signed(value: number): string {
+  return value > 0 ? `+${value}` : String(value);
+}
+
+/** How far a category may be raised above its guest-list headcount. */
+const MAX_EXTRA_PEOPLE = 1000;
+
+const categoryKey = (category: CategoryReportBreakdown) => String(category.category_id ?? "none");
+
+/**
+ * "Expected headcount": the organizer can raise or lower the number of
+ * people expected in any category (e.g. 10 more relatives may turn up).
+ * The guest list is never edited - the change is saved as an adjustment on
+ * top of the real figure, can be reset any time, and the PDF uses it.
+ */
+function HeadcountPlanner({ eventId, report }: { eventId: number; report: InvitationReport }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<Record<string, number>>({});
+  const [confirmReset, setConfirmReset] = useState(false);
+  const saveMutation = useSaveReportAdjustmentsMutation(eventId);
+  const resetMutation = useResetReportAdjustmentsMutation(eventId);
+
+  const rows = report.category_breakdown;
+
+  if (rows.length === 0) return null;
+
+  const startEditing = () => {
+    setDraft(Object.fromEntries(rows.map((row) => [categoryKey(row), row.headcount_adjusted])));
+    setEditing(true);
+  };
+
+  const finalFor = (row: CategoryReportBreakdown) => draft[categoryKey(row)] ?? row.headcount_adjusted;
+
+  const setFinal = (row: CategoryReportBreakdown, value: number) => {
+    const clamped = Math.max(0, Math.min(Number.isFinite(value) ? value : 0, row.headcount_actual + MAX_EXTRA_PEOPLE));
+    setDraft((previous) => ({ ...previous, [categoryKey(row)]: clamped }));
+  };
+
+  const draftTotal = rows.reduce((sum, row) => sum + finalFor(row), 0);
+  const isDirty = rows.some((row) => finalFor(row) !== row.headcount_adjusted);
+  const shownTotal = editing ? draftTotal : report.total_expected_headcount_adjusted;
+  const shownChange = shownTotal - report.total_expected_headcount;
+
+  const handleSave = () => {
+    saveMutation.mutate(
+      {
+        adjustments: rows.map((row) => ({
+          category_id: row.category_id,
+          delta: finalFor(row) - row.headcount_actual,
+          note: row.adjustment_note,
+        })),
+      },
+      {
+        onSuccess: () => {
+          setEditing(false);
+          toastStore.show("Expected headcount updated.");
+        },
+        onError: (error) =>
+          toastStore.show(getApiErrorMessage(error, "Couldn't save your changes."), "error"),
+      }
+    );
+  };
+
+  const handleReset = () => {
+    resetMutation.mutate(undefined, {
+      onSuccess: () => {
+        setConfirmReset(false);
+        setEditing(false);
+        toastStore.show("Back to your guest list numbers.");
+      },
+      onError: (error) => {
+        setConfirmReset(false);
+        toastStore.show(getApiErrorMessage(error, "Couldn't reset the report."), "error");
+      },
+    });
+  };
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <IconChip icon={SlidersHorizontal} accent="gold" />
+          <div className="min-w-0">
+            <h3 className="font-semibold text-[var(--brand-navy)]">Expected headcount</h3>
+            <p className="text-xs text-slate-500">
+              More guests may come? Adjust any category. Your guest list stays untouched.
+            </p>
+          </div>
+        </div>
+
+        {!editing && (
+          <Button size="sm" variant="outline" onClick={startEditing}>
+            <Pencil className="h-3.5 w-3.5" />
+            Adjust counts
+          </Button>
+        )}
+      </div>
+
+      <div
+        className="mx-4 flex items-end justify-between gap-3 rounded-2xl px-4 py-3.5 sm:mx-5"
+        style={{ background: "var(--gradient-brand-soft)" }}
+      >
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500">
+            {editing ? "New total" : "People expected"}
+          </p>
+          <motion.p
+            key={shownTotal}
+            initial={{ opacity: 0.4, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25 }}
+            className="text-3xl font-bold leading-tight text-[var(--brand-navy)]"
+            aria-live="polite"
+          >
+            {shownTotal}
+          </motion.p>
+        </div>
+        <p className="pb-1 text-right text-xs text-slate-600">
+          {report.total_expected_headcount} on your guest list
+          {shownChange !== 0 && (
+            <span
+              className={cn(
+                "ml-1.5 inline-flex rounded-full px-2 py-0.5 font-semibold",
+                shownChange > 0 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
+              )}
+            >
+              {signed(shownChange)}
+            </span>
+          )}
+        </p>
+      </div>
+
+      <ul className="mt-2 divide-y divide-slate-100 px-4 pb-1 sm:px-5">
+        {rows.map((row) => {
+          const final = finalFor(row);
+          const change = final - row.headcount_actual;
+          const shownAdjustment = editing ? change : row.headcount_adjustment;
+
+          return (
+            <li key={categoryKey(row)} className="flex items-center gap-3 py-3">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--brand-pink)]" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium text-[var(--brand-navy)]">
+                  {row.category_name}
+                </p>
+                <p className="text-xs text-slate-400">
+                  Guest list: {row.headcount_actual}
+                  {shownAdjustment !== 0 && (
+                    <span
+                      className={cn(
+                        "ml-1.5 font-semibold",
+                        shownAdjustment > 0 ? "text-emerald-600" : "text-rose-600"
+                      )}
+                    >
+                      {signed(shownAdjustment)}
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              {editing ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFinal(row, final - 1)}
+                    disabled={final <= 0}
+                    aria-label={`One fewer in ${row.category_name}`}
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-colors active:scale-95 enabled:hover:border-[var(--brand-pink)] enabled:hover:text-[var(--brand-pink)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Minus className="h-4 w-4" />
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={final}
+                    onChange={(event) => setFinal(row, Number(event.target.value.replace(/\D/g, "").slice(0, 4)))}
+                    onFocus={(event) => event.target.select()}
+                    aria-label={`Expected people in ${row.category_name}`}
+                    className="h-11 w-16 rounded-2xl border border-slate-200 bg-white text-center text-base font-bold text-[var(--brand-navy)] focus:border-[var(--brand-pink)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-pink)]/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setFinal(row, final + 1)}
+                    aria-label={`One more in ${row.category_name}`}
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-colors active:scale-95 hover:border-[var(--brand-pink)] hover:text-[var(--brand-pink)]"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <span className="w-12 shrink-0 text-right text-lg font-bold text-[var(--brand-navy)]">
+                  {row.headcount_adjusted}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {editing && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 p-4 sm:px-5">
+          {report.has_adjustments ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirmReset(true)}
+              disabled={saveMutation.isPending}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset to guest list
+            </Button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setEditing(false)}
+              disabled={saveMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button size="sm" onClick={handleSave} isLoading={saveMutation.isPending} disabled={!isDirty}>
+              Save changes
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!editing && report.has_adjustments && (
+        <p className="px-4 pb-4 pt-1 text-xs text-slate-400 sm:px-5">
+          Includes your manual changes. The PDF report uses these numbers too.
+        </p>
+      )}
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="Reset to your guest list?"
+        description="Every manual change will be removed and the report goes back to the real guest list numbers. Your guests are not affected."
+        confirmLabel="Reset"
+        destructive
+        isLoading={resetMutation.isPending}
+        onConfirm={handleReset}
+        onCancel={() => setConfirmReset(false)}
+      />
+    </Card>
+  );
+}
+
 function CategoryCard({ category }: { category: CategoryReportBreakdown }) {
   return (
     <Card className="p-4 sm:p-5">
@@ -121,6 +391,17 @@ function CategoryCard({ category }: { category: CategoryReportBreakdown }) {
           </div>
         </div>
       </div>
+      <p className="mt-3 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+        <span>
+          Expected headcount{" "}
+          <span className="font-semibold text-[var(--brand-navy)]">{category.headcount_adjusted}</span>
+        </span>
+        {category.headcount_adjustment !== 0 && (
+          <span className="text-slate-400">
+            (guest list {category.headcount_actual}, adjusted {signed(category.headcount_adjustment)})
+          </span>
+        )}
+      </p>
     </Card>
   );
 }
@@ -176,13 +457,16 @@ export default function InvitationReportTab({ eventId }: { eventId: number }) {
         <div className="flex items-center gap-2 rounded-full bg-white px-3.5 py-2 text-sm text-slate-600 shadow-sm ring-1 ring-slate-200">
           <Users className="h-4 w-4 text-[var(--brand-pink)]" />
           {report.total_guests} guest{report.total_guests === 1 ? "" : "s"} &middot; expected
-          headcount {report.total_expected_headcount}
+          headcount {report.total_expected_headcount_adjusted}
+          {report.has_adjustments && <span className="text-xs text-slate-400">(adjusted)</span>}
         </div>
         <Button size="sm" variant="outline" onClick={handleDownloadPdf} isLoading={downloading}>
           <Download className="h-3.5 w-3.5" />
           Download PDF
         </Button>
       </div>
+
+      <HeadcountPlanner eventId={eventId} report={report} />
 
       <Card className="p-4 sm:p-5">
         <div className="flex items-center gap-3">

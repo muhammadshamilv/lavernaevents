@@ -6,6 +6,7 @@ import {
   Clock,
   Mail,
   MailCheck,
+  MessageSquareQuote,
   Pencil,
   Phone,
   Search,
@@ -675,6 +676,13 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
                       <p className="text-xs font-medium text-rose-500">No email on file - can't send by email.</p>
                     )}
                   </div>
+
+                  {guest.response_status === "REJECTED" && guest.decline_reason && (
+                    <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-rose-50/70 px-3 py-2 text-xs italic text-rose-700">
+                      <MessageSquareQuote className="mt-0.5 h-3.5 w-3.5 shrink-0 not-italic" />
+                      <span className="min-w-0 break-words">{guest.decline_reason}</span>
+                    </p>
+                  )}
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                     <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">

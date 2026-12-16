@@ -151,6 +151,33 @@ def _rsvp_totals_table(rsvp_summary: dict) -> Table:
     return table
 
 
+def _signed(value: int) -> str:
+    return f"+{value}" if value > 0 else str(value)
+
+
+def _headcount_table(category_breakdown: list[dict]) -> Table:
+    """Expected headcount per category: the real figure, the organizer's
+    manual change and the final figure the report is based on."""
+
+    data = [["Category", "Guest list", "Change", "Expected"]]
+
+    for category in category_breakdown:
+        data.append(
+            [
+                Paragraph(_safe(category["category_name"]), ParagraphStyle(
+                    "hc_cell", fontName=_REGULAR, fontSize=9, leading=11,
+                )),
+                str(category["headcount_actual"]),
+                _signed(category["headcount_adjustment"]) if category["headcount_adjustment"] else "-",
+                str(category["headcount_adjusted"]),
+            ]
+        )
+
+    table = Table(data, hAlign="LEFT", colWidths=[6 * cm, 3.4 * cm, 3.4 * cm, 3.4 * cm])
+    table.setStyle(_table_style(9, 6, 1))
+    return table
+
+
 def _guest_detail_table(guest_details: list[dict], styles: dict) -> Table:
     cell, head = styles["cell"], styles["cell_head"]
 
@@ -223,9 +250,21 @@ def render_report_pdf(report: dict) -> bytes:
         Spacer(1, 0.3 * cm),
         Paragraph(
             f"Total guests: {report['total_guests']} &nbsp;&nbsp;|&nbsp;&nbsp; "
-            f"Total expected headcount: {report['total_expected_headcount']}",
+            f"Total expected headcount: {report['total_expected_headcount_adjusted']}",
             styles["body"],
         ),
+    ]
+
+    if report["has_adjustments"]:
+        elements.append(
+            Paragraph(
+                f"Guest list headcount {report['total_expected_headcount']}, adjusted by the "
+                f"organizer {_signed(report['total_adjustment'])}.",
+                styles["body"],
+            )
+        )
+
+    elements += [
         Spacer(1, 0.6 * cm),
         Paragraph("Send Summary", styles["h2"]),
         Spacer(1, 0.2 * cm),
@@ -238,6 +277,11 @@ def render_report_pdf(report: dict) -> bytes:
     ]
 
     if report["category_breakdown"]:
+        elements.append(Paragraph("Expected Headcount by Category", styles["h2"]))
+        elements.append(Spacer(1, 0.2 * cm))
+        elements.append(_headcount_table(report["category_breakdown"]))
+        elements.append(Spacer(1, 0.6 * cm))
+
         elements.append(Paragraph("Breakdown by Category", styles["h2"]))
         elements.append(Spacer(1, 0.2 * cm))
 

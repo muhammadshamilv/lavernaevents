@@ -68,3 +68,8 @@ htmlcov/
 .DS_Store
 Thumbs.db
 test-files/
+
+#################################################
+# Local audit reports (never commit)
+#################################################
+audit/

@@ -530,3 +530,57 @@ class PendingWhatsAppReminder(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"Pending WhatsApp reminder for {self.guest.name}"
+
+
+
+class ReportCountAdjustment(TimeStampedModel):
+    """A manual change the organizer made to one category's expected
+    headcount in the invitation report.
+
+    It sits ON TOP of the real numbers: the guest list itself is never
+    changed. `category` is null for the "Uncategorized" bucket. `delta` may
+    be negative (fewer people than the list says) or positive (extra guests
+    who may turn up). A delta of 0 is never stored - the row is removed.
+    """
+
+    event = models.ForeignKey(
+        "events.Event",
+        on_delete=models.CASCADE,
+        related_name="report_adjustments",
+    )
+
+    category = models.ForeignKey(
+        "guests.GuestCategory",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="report_adjustments",
+    )
+
+    delta = models.IntegerField(
+        help_text="People added (+) or removed (-) from this category's expected headcount.",
+    )
+
+    note = models.CharField(
+        max_length=120,
+        blank=True,
+    )
+
+    class Meta:
+        db_table = "report_count_adjustments"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event", "category"],
+                condition=models.Q(category__isnull=False),
+                name="one_adjustment_per_event_category",
+            ),
+            models.UniqueConstraint(
+                fields=["event"],
+                condition=models.Q(category__isnull=True),
+                name="one_adjustment_per_event_uncategorized",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        scope = self.category.name if self.category_id else "Uncategorized"
+        return f"{self.event.name} / {scope}: {self.delta:+d}"

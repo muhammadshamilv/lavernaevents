@@ -15,6 +15,8 @@ from pathlib import Path
 from decouple import Csv, config
 from django.core.exceptions import ImproperlyConfigured
 
+from config.startup_checks import check_production_env
+
 # --------------------------------------------------
 # Base Directory
 # --------------------------------------------------
@@ -390,6 +392,18 @@ PROXY_SHARED_SECRET = config("PROXY_SHARED_SECRET", default="")
 # Fallback when the secret is not set: how many reverse proxies sit in front
 # of Django (Render adds one). 0 = trust nothing, use the socket address.
 TRUSTED_PROXY_COUNT = config("TRUSTED_PROXY_COUNT", default=0 if DEBUG else 1, cast=int)
+
+# Stops a production start without media storage or a client-IP setup.
+check_production_env(
+    debug=DEBUG,
+    bucket=AWS_STORAGE_BUCKET_NAME,
+    proxy_secret=PROXY_SHARED_SECRET,
+    proxy_count=config("TRUSTED_PROXY_COUNT", default=""),
+)
+
+# The "console" OTP mode prints codes into the server log: development only.
+# Fixed at import time (the test runner flips DEBUG off later).
+OTP_CONSOLE_ALLOWED = DEBUG
 
 # --------------------------------------------------
 # Cache (rate-limit counters live here)

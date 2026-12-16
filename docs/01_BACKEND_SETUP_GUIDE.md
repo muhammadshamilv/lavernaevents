@@ -204,7 +204,7 @@ CREATE DATABASE lavernaevents_db;
 Database User
 
 ```sql
-CREATE USER lavernaevents_user WITH PASSWORD 'lavernaevents123';
+CREATE USER lavernaevents_user WITH PASSWORD 'change-me-local-password';
 ```
 
 Grant Permission
@@ -238,7 +238,7 @@ lavernaevents_user
 Database Password
 
 ```
-lavernaevents123
+change-me-local-password
 ```
 
 Database Host
@@ -278,7 +278,7 @@ DB_NAME=lavernaevents_db
 
 DB_USER=lavernaevents_user
 
-DB_PASSWORD=lavernaevents123
+DB_PASSWORD=change-me-local-password
 
 DB_HOST=localhost
 
@@ -338,7 +338,7 @@ lavernaevents@gmail.com
 Password
 
 ```
-lavernaevents123
+change-me-local-password
 ```
 
 Admin URL

@@ -14,6 +14,7 @@ import type {
   InvitationTemplate,
   InvitationTemplateList,
   DeleteTemplateResult,
+  SaveReportAdjustmentsPayload,
   TemplateListMeta,
 } from "@/types/invitation.types";
 import type {
@@ -214,4 +215,26 @@ export async function downloadInvitationReportPdf(eventId: number): Promise<stri
   const blob = new Blob([response.data], { type: "application/pdf" });
 
   return URL.createObjectURL(blob);
+}
+
+/** Saves the organizer's manual headcount changes; returns the refreshed report. */
+export async function saveReportAdjustments(
+  eventId: number,
+  payload: SaveReportAdjustmentsPayload
+): Promise<InvitationReport> {
+  const { data } = await apiClient.put<ApiResponse<InvitationReport>>(
+    `/events/${eventId}/invitations/report/adjustments/`,
+    payload
+  );
+
+  return data.data;
+}
+
+/** Removes every manual change; returns the report with the real numbers. */
+export async function resetReportAdjustments(eventId: number): Promise<InvitationReport> {
+  const { data } = await apiClient.delete<ApiResponse<InvitationReport>>(
+    `/events/${eventId}/invitations/report/adjustments/`
+  );
+
+  return data.data;
 }
