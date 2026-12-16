@@ -1009,19 +1009,29 @@ def upsert_reminder_schedule(event, delay_hours: int, category=None, guest=None)
     """Create or replace the single active schedule for this category/guest.
 
     Setting a new one deactivates any existing one for the same scope
-    first, rather than erroring.
+    first, rather than erroring. Both steps run in one transaction; if a
+    concurrent request created the active row in between (the partial
+    unique constraint fires), the replace is simply done once more (F14).
     """
 
     from .models import ReminderSchedule
 
-    existing_qs = ReminderSchedule.objects.filter(is_active=True)
-    existing_qs = existing_qs.filter(guest=guest) if guest is not None else existing_qs.filter(category=category)
-    existing_qs.update(is_active=False)
+    for attempt in range(2):
+        try:
+            with transaction.atomic():
+                existing_qs = ReminderSchedule.objects.filter(is_active=True)
+                existing_qs = (
+                    existing_qs.filter(guest=guest) if guest is not None else existing_qs.filter(category=category)
+                )
+                existing_qs.update(is_active=False)
 
-    return ReminderSchedule.objects.create(
-        event=event,
-        category=category,
-        guest=guest,
-        delay_hours=delay_hours,
-        is_active=True,
-    )
+                return ReminderSchedule.objects.create(
+                    event=event,
+                    category=category,
+                    guest=guest,
+                    delay_hours=delay_hours,
+                    is_active=True,
+                )
+        except IntegrityError:
+            if attempt:
+                raise

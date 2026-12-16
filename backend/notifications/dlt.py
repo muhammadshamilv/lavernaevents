@@ -44,6 +44,31 @@ def dlt_alphanumeric(value, max_length: int = ALPHANUMERIC_MAX_LENGTH, fallback:
     return text or fallback
 
 
+def _clock(value) -> str:
+    """7:00 PM -> "7 PM", 7:30 PM -> "7 30 PM" (letters, digits, spaces only)."""
+
+    hour = value.hour % 12 or 12
+    suffix = "AM" if value.hour < 12 else "PM"
+
+    return f"{hour} {value.minute:02d} {suffix}" if value.minute else f"{hour} {suffix}"
+
+
+def dlt_time(start, end=None) -> str:
+    """The event time for an {#alphanumeric#} slot: "7 PM", "7 30 PM" or
+    "7 PM to 10 PM". No ":" or "-", which alphanumeric slots refuse (F17).
+    The date is already safe as "%d %b %Y" (e.g. "20 Dec 2026")."""
+
+    if start is None:
+        return ""
+
+    text = _clock(start)
+
+    if end is not None:
+        text = f"{text} to {_clock(end)}"
+
+    return text
+
+
 def join_variable_values(values) -> str:
     """Fast2SMS wants the slot values in template order, separated by "|".
     A "|" inside a value would shift every later slot, so it is removed."""

@@ -80,8 +80,9 @@ class MarkNotificationsReadView(APIView):
         if not serializer.validated_data["all"]:
             queryset = queryset.filter(pk__in=serializer.validated_data["ids"])
 
-        now = timezone.now()
-        updated = queryset.update(is_read=True, read_at=now, updated_at=now)
+        # updated_at is left alone: the inbox is ordered by it, so reading a
+        # notification must not move it to the top (F16).
+        updated = queryset.update(is_read=True, read_at=timezone.now())
 
         return Response(
             {

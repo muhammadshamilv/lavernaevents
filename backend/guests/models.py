@@ -120,6 +120,15 @@ class Guest(TimeStampedModel):
         help_text="Why the guest can't come. Only set while the response is Rejected.",
     )
 
+    # Set when the guest asks, from their invitation page, not to be
+    # contacted again. Every send (any channel, bulk and reminders) skips
+    # the guest while it is set; the guest can undo it on the same page.
+    contact_opt_out_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the guest asked not to be contacted again (empty = may be contacted).",
+    )
+
     class Meta:
         db_table = "guests"
         ordering = ["-created_at"]

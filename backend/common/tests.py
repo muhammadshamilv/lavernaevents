@@ -192,9 +192,9 @@ EXPECTED_PUBLIC_VIEWS = {
     "MembershipPlanListView", "MembershipPlanDetailView",
     "RazorpayWebhookView",
     "InvitationResponsePageView", "InvitationCalendarView", "InvitationSharePreviewView",
+    "InvitationOptOutView",
     "PublicReviewsView",
     "ScannedEventView", "GuestSelfieMatchView", "GuestMediaDownloadView",
-    "VoiceAnswerView", "PlivoCallStatusCallbackView",
 }
 
 def _iter_view_classes(patterns):

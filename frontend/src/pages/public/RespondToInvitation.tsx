@@ -21,7 +21,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useInvitationByToken, useSubmitGuestResponse } from "@/queries/useResponseQueries";
+import {
+  useContactOptOut,
+  useInvitationByToken,
+  useSubmitGuestResponse,
+} from "@/queries/useResponseQueries";
 import { formatEventTime } from "@/lib/eventDisplay";
 import { FONT_FAMILY, useInvitationFonts } from "@/lib/invitationFonts";
 import { resolveMediaUrl } from "@/lib/media";
@@ -486,6 +490,8 @@ export default function RespondToInvitation() {
 
   const { data: invitation, isLoading, isError, error } = useInvitationByToken(token);
   const submitMutation = useSubmitGuestResponse(token);
+  const optOutMutation = useContactOptOut(token);
+  const [optOutError, setOptOutError] = useState<string | null>(null);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [selected, setSelected] = useState<"ACCEPTED" | "MAYBE" | "REJECTED" | null>(null);
@@ -508,12 +514,14 @@ export default function RespondToInvitation() {
     return () => observer.disconnect();
   }, [invitation]);
 
+  // `reason` undefined = not sent (keeps any reason already given); a string,
+  // even "", is sent as is, so clearing the box clears the saved reason.
   const handleRespond = (value: "ACCEPTED" | "MAYBE" | "REJECTED", reason?: string) => {
     setSelected(value);
     setSubmitError(null);
 
     submitMutation.mutate(
-      reason ? { response: value, reason } : { response: value },
+      reason !== undefined ? { response: value, reason } : { response: value },
       {
         onSuccess: () => {
           setChanging(false);
@@ -525,6 +533,14 @@ export default function RespondToInvitation() {
         },
       }
     );
+  };
+
+  const handleOptOut = (optOut: boolean) => {
+    setOptOutError(null);
+    optOutMutation.mutate(optOut, {
+      onError: (err) =>
+        setOptOutError(getApiErrorMessage(err, "Couldn't save that. Please try again.")),
+    });
   };
 
   // Yes / Maybe send straight away. "Can't make it" first opens the reason box.
@@ -586,6 +602,8 @@ export default function RespondToInvitation() {
   const statusCopy = STATUS_COPY[currentStatus];
   const savedReason = submitMutation.data?.decline_reason ?? invitation.decline_reason ?? "";
   const responsesOpen = invitation.responses_open;
+  const eventHasPassed = (daysUntil(invitation.event_date) ?? 0) < 0;
+  const optedOut = !!invitation.contact_opted_out;
 
   const date = splitDate(invitation.event_date);
   const timeText = invitation.time_text || formatEventTime(invitation.event_time);
@@ -904,7 +922,9 @@ export default function RespondToInvitation() {
                   <p className="text-sm text-slate-500">
                     {invitation.is_cancelled
                       ? "Responses are closed because this event was cancelled."
-                      : "Responses are closed for this event."}
+                      : eventHasPassed
+                        ? "This event has already taken place, so responses are now closed."
+                        : "Responses are closed for this event."}
                   </p>
                 </motion.div>
               ) : (
@@ -1085,6 +1105,37 @@ export default function RespondToInvitation() {
           <p className="text-xs" style={{ color: mutedText }}>
             Sent via LavernaEvents
           </p>
+
+          {/* Small "don't contact me again" switch, with undo. */}
+          <div className="mt-2 text-xs" style={{ color: mutedText }} aria-live="polite">
+            {optedOut ? (
+              <p>
+                You won't get any more messages about this event.{" "}
+                <button
+                  type="button"
+                  onClick={() => handleOptOut(false)}
+                  disabled={optOutMutation.isPending}
+                  className="min-h-11 px-1 font-semibold underline underline-offset-2 disabled:opacity-60"
+                >
+                  Undo
+                </button>
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleOptOut(true)}
+                disabled={optOutMutation.isPending}
+                className="min-h-11 px-2 underline underline-offset-2 disabled:opacity-60"
+              >
+                Don't contact me again
+              </button>
+            )}
+            {optOutError && (
+              <p className="mt-1 text-rose-600" role="alert">
+                {optOutError}
+              </p>
+            )}
+          </div>
         </Reveal>
       </div>
 

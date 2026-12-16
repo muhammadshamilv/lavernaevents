@@ -12,9 +12,7 @@ from .views import (
     SendBulkInvitationsView,
     SendInvitationView,
     SendPendingWhatsAppReminderView,
-    PlivoCallStatusCallbackView,
     SendReminderView,
-    VoiceAnswerView,
 )
 
 urlpatterns = [
@@ -58,17 +56,6 @@ urlpatterns = [
         "events/<int:event_pk>/notification-logs/",
         EventNotificationLogListView.as_view(),
         name="event-notification-logs",
-    ),
-    # Plivo webhooks - called by Plivo's servers, not the frontend.
-    path(
-        "notifications/voice/answer/<int:log_pk>/",
-        VoiceAnswerView.as_view(),
-        name="voice-answer",
-    ),
-    path(
-        "notifications/voice/status/<int:log_pk>/",
-        PlivoCallStatusCallbackView.as_view(),
-        name="voice-status-callback",
     ),
     path(
         "events/<int:event_pk>/send-reminder/",

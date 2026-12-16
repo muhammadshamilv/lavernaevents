@@ -16,11 +16,12 @@ from .calendar import (
     build_google_calendar_url,
     resolve_schedule,
 )
-from .serializers import InvitationPublicSerializer, SubmitResponseSerializer
+from .serializers import ContactOptOutSerializer, InvitationPublicSerializer, SubmitResponseSerializer
 from .services import (
     ResponseError,
     get_invitation_by_token,
     responses_open,
+    set_contact_opt_out,
     submit_guest_response,
 )
 
@@ -132,6 +133,7 @@ class InvitationResponsePageView(APIView):
             "decline_reason": guest.decline_reason,
             "already_responded": guest.response_status != Guest.ResponseStatus.PENDING,
             "responses_open": responses_open(event),
+            "contact_opted_out": guest.contact_opt_out_at is not None,
             "is_cancelled": event.status == event.Status.CANCELLED,
             # .ics for Apple / Outlook (opens the "Add to Calendar" sheet).
             "calendar_url": f"{_public_base_url(request)}/api/respond/{response_token}/calendar/",
@@ -176,7 +178,7 @@ class InvitationResponsePageView(APIView):
             guest = submit_guest_response(
                 response_token=response_token,
                 response_value=serializer.validated_data["response"],
-                reason=serializer.validated_data.get("reason", ""),
+                reason=serializer.validated_data.get("reason"),
             )
 
         except ResponseError as error:
@@ -190,6 +192,47 @@ class InvitationResponsePageView(APIView):
                     "response_status": guest.response_status,
                     "decline_reason": guest.decline_reason,
                 },
+            },
+            status=status.HTTP_200_OK,
+        )
+        response["Cache-Control"] = "no-store"
+
+        return response
+
+
+class InvitationOptOutView(APIView):
+    """Public endpoint: the guest asks not to be contacted again (or takes it
+    back). Same access model as the response page: the unguessable token.
+    Sends on every channel, bulk sends and reminders then skip this guest."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, response_token):
+        serializer = ContactOptOutSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                {"success": False, "message": "Invalid request.", "errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        opt_out = serializer.validated_data["opt_out"]
+
+        try:
+            guest = set_contact_opt_out(response_token, opt_out)
+        except ResponseError as error:
+            return _error_response(error, "token")
+
+        response = Response(
+            {
+                "success": True,
+                "message": (
+                    "Done. You won't receive any more messages about this event."
+                    if opt_out
+                    else "Done. The host can contact you about this event again."
+                ),
+                "data": {"contact_opted_out": guest.contact_opt_out_at is not None},
             },
             status=status.HTTP_200_OK,
         )

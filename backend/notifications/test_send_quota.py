@@ -4,7 +4,7 @@ Every provider handler is replaced with a mock: no SMS, email or call is
 made. Run:  python manage.py test notifications --settings=config.test_settings
 """
 
-from datetime import date, time, timedelta
+from datetime import time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
@@ -13,17 +13,20 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 
+from common.testing import future_date
 from events.models import Event
 from guests.models import Guest
 from invitations.models import InvitationSend
 from invitations.services import InvitationError
 from memberships.models import MembershipPlan, Subscription
-from memberships.services import QuotaReservation, release_send_quota
+from memberships.services import QuotaReservation, release_send_quota, reserve_send_quota
 from memberships.topup_models import PlatformChannelPool
+from memberships.utils import LimitExceededError
 
 from . import services
 from .models import NotificationLog
 from .services import NotificationError, send_active_template_to_guest
+
 
 
 class SendQuotaTests(TestCase):
@@ -45,7 +48,7 @@ class SendQuotaTests(TestCase):
         )
         self.event = Event.objects.create(
             organizer=self.organizer, name="Party", event_type="BIRTHDAY",
-            event_date=date(2026, 12, 24), event_time=time(18, 0), status="PUBLISHED",
+            event_date=future_date(), event_time=time(18, 0), status="PUBLISHED",
         )
         self.guest = Guest.objects.create(event=self.event, name="Guest A", mobile_number="919000000501")
         self.guest_b = Guest.objects.create(event=self.event, name="Guest B", mobile_number="919000000502")
@@ -61,10 +64,10 @@ class SendQuotaTests(TestCase):
             self.addCleanup(patcher.stop)
 
     def handler(self, side_effect):
-        """Replace the SMS + voice provider handlers for one test."""
+        """Replace the SMS provider handler for one test."""
 
         fake = mock.Mock(side_effect=side_effect)
-        return mock.patch.dict(services.CHANNEL_HANDLERS, {"SMS": fake, "VOICE_CALL": fake}), fake
+        return mock.patch.dict(services.CHANNEL_HANDLERS, {"SMS": fake}), fake
 
     @staticmethod
     def sent_log(*args, **kwargs):
@@ -188,27 +191,36 @@ class SendQuotaTests(TestCase):
         fake.assert_not_called()
         self.assertEqual(self.used(), (0, 0))
 
-    def test_voice_call_uses_its_own_pool(self):
-        patch, _ = self.handler(lambda *a, **k: SimpleNamespace(status=NotificationLog.Status.CALLING))
+    def test_voice_call_is_refused_before_any_quota_is_touched(self):
+        patch, fake = self.handler(self.sent_log)
 
-        with patch:
+        with patch, self.assertRaises(NotificationError) as raised:
             self.send(channel="VOICE_CALL")
-            with self.assertRaises(InvitationError) as raised:
-                self.send(guest=self.guest_b, channel="VOICE_CALL")
+
+        self.assertEqual(raised.exception.code, "voice_unavailable")
+        fake.assert_not_called()
+        self.assertEqual(self.used(), (0, 0))
+        self.assertFalse(InvitationSend.objects.exists())
+
+    def test_voice_pool_logic_is_kept_for_existing_quota_data(self):
+        # The voice quota pool itself still works (plans/top-ups keep it),
+        # even though no send path uses it while voice is switched off.
+        reserve_send_quota(self.organizer, "VOICE_CALL")
+
+        with self.assertRaises(LimitExceededError) as raised:
+            reserve_send_quota(self.organizer, "VOICE_CALL")
 
         self.assertEqual(raised.exception.code, "voice_call_limit_exceeded")
         self.assertEqual(self.used(), (0, 1))
 
-    def test_voice_not_on_plan(self):
+    def test_voice_not_on_plan_is_still_reported_by_the_pool(self):
         self.plan.voice_call_limit = 0
         self.plan.save()
-        patch, fake = self.handler(self.sent_log)
 
-        with patch, self.assertRaises(InvitationError) as raised:
-            self.send(channel="VOICE_CALL")
+        with self.assertRaises(LimitExceededError) as raised:
+            reserve_send_quota(self.organizer, "VOICE_CALL")
 
         self.assertEqual(raised.exception.code, "voice_call_not_available")
-        fake.assert_not_called()
 
     def test_unlimited_plan_still_counts_usage(self):
         self.plan.total_invitations = None

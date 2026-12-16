@@ -4,7 +4,7 @@
 Delivery is chosen with OTP_DELIVERY, a comma-separated list of:
     console   print the code in the server terminal (development)
     email     send the code to the user's email address
-    sms       send the code to the user's mobile (SMS_PROVIDER decides who)
+    sms       send the code to the user's mobile by Fast2SMS (DLT route)
 
 Examples:
     OTP_DELIVERY=console              local development (default)
@@ -28,9 +28,7 @@ from django.utils.html import escape
 from common.phone import (
     canonical_mobile,
     clean_phone_text,
-    is_default_country_number,
     normalize_phone_digits,
-    to_e164,
 )
 
 from .models import MobileOTP, User
@@ -135,84 +133,53 @@ def _send_otp_email(user: User, message: str, subject: str, code: str) -> None:
     email.send(fail_silently=False)
 
 
-def _send_sms_fast2sms(user: User, message: str, code: str) -> None:
-    """OTP SMS through Fast2SMS (Indian numbers only).
-
-    FAST2SMS_OTP_ROUTE:
-        q     (default) free text, no DLT - for testing
-        dlt   approved sender + template; needs FAST2SMS_SENDER_ID and
-              FAST2SMS_OTP_TEMPLATE_ID (a template with ONE variable)
-        otp   Fast2SMS's own OTP route
-    """
-
-    import requests
-
-    api_key = config("FAST2SMS_API_KEY", default="")
-
-    if not api_key:
-        raise RuntimeError("FAST2SMS_API_KEY is not set.")
-
-    if not is_default_country_number(user.mobile_number):
-        raise RuntimeError("Fast2SMS can only send to Indian mobile numbers.")
-
-    number = normalize_phone_digits(user.mobile_number)[-10:]
-    route = config("FAST2SMS_OTP_ROUTE", default="q").strip().lower()
-
-    payload = {"numbers": number, "flash": 0}
-
-    if route == "dlt":
-        sender_id = config("FAST2SMS_SENDER_ID", default="")
-        template_id = config("FAST2SMS_OTP_TEMPLATE_ID", default="")
-
-        if not (sender_id and template_id):
-            raise RuntimeError("FAST2SMS_SENDER_ID / FAST2SMS_OTP_TEMPLATE_ID missing.")
-
-        payload.update(
-            route="dlt",
-            sender_id=sender_id,
-            message=template_id,
-            variables_values=code,
-        )
-    elif route == "otp":
-        payload.update(route="otp", variables_values=code)
-    else:
-        payload.update(route="q", message=message)
-
-    response = requests.post(
-        "https://www.fast2sms.com/dev/bulkV2",
-        json=payload,
-        headers={"authorization": api_key, "Content-Type": "application/json"},
-        timeout=20,
-    )
-
-    try:
-        data = response.json()
-    except ValueError:
-        data = {"message": response.text[:200]}
-
-    if response.status_code != 200 or not data.get("return"):
-        raise RuntimeError(f"Fast2SMS rejected the OTP SMS: {data.get('message')}")
-
-
-def _send_sms_twilio(user: User, message: str) -> None:
-    from twilio.rest import Client
-
-    client = Client(config("TWILIO_ACCOUNT_SID"), config("TWILIO_AUTH_TOKEN"))
-
-    client.messages.create(
-        to=to_e164(user.mobile_number),
-        from_=config("TWILIO_SMS_FROM_NUMBER"),
-        body=message,
-    )
+OTP_SMS_SETTINGS = ("FAST2SMS_API_KEY", "FAST2SMS_SENDER_ID", "FAST2SMS_OTP_TEMPLATE_ID")
 
 
 def _send_otp_sms(user: User, message: str, subject: str, code: str) -> None:
-    provider = config("SMS_PROVIDER", default="fast2sms").strip().lower()
+    """OTP SMS through Fast2SMS's DLT route, Indian numbers only.
 
-    if provider == "twilio":
-        _send_sms_twilio(user, message)
-    else:
-        _send_sms_fast2sms(user, message, code)
+    Always the DLT route: sender FAST2SMS_SENDER_ID (LAVERN) and the
+    approved OTP template, whose Message ID (from Fast2SMS's DLT Manager)
+    is FAST2SMS_OTP_TEMPLATE_ID. The template has ONE variable, the code:
+    "{#number#} is your OTP for Laverna Events. Do not share it with anyone."
+    There is no non-DLT fallback. Missing settings raise an error that
+    names them (send_otp logs it; other delivery modes still run).
+    """
+
+    from notifications.fast2sms import (
+        dlt_payload,
+        indian_national_number,
+        missing_names,
+        post_bulk_v2,
+        response_detail,
+    )
+
+    values = {name: config(name, default="") for name in OTP_SMS_SETTINGS}
+    missing = missing_names(values.items())
+
+    if missing:
+        raise RuntimeError("OTP SMS is not configured. Missing: " + ", ".join(missing) + ".")
+
+    number = indian_national_number(user.mobile_number)
+
+    if number is None:
+        raise RuntimeError("Fast2SMS can only send to Indian mobile numbers.")
+
+    payload = dlt_payload(
+        sender_id=values["FAST2SMS_SENDER_ID"].strip(),
+        message_id=values["FAST2SMS_OTP_TEMPLATE_ID"].strip(),
+        values=str(code),
+        number=number,
+    )
+
+    ok, data, http_status = post_bulk_v2(values["FAST2SMS_API_KEY"].strip(), payload)
+
+    if not ok:
+        code_value = data.get("status_code", http_status)
+        raise RuntimeError(
+            f"Fast2SMS rejected the OTP SMS (code {code_value}): {response_detail(data, http_status)[:160]}"
+        )
 
 
 _DELIVERERS = {

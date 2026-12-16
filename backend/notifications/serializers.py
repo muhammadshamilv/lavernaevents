@@ -19,7 +19,7 @@ class SendActiveTemplateSerializer(serializers.Serializer):
 
 
 class SendBulkInvitationsSerializer(serializers.Serializer):
-    """Serializer for one batch of a bulk Email / SMS / Voice Call send.
+    """Serializer for one batch of a bulk Email / SMS send.
 
     Select guests by any combination of explicit ids, whole categories,
     the "uncategorized" group, or `select_all`. `after_id` and

@@ -72,164 +72,183 @@ def _record_failed_reminder(guest, original_send, organizer, reason: str) -> Non
     )
 
 
+# Errors that mean "another send is handling this guest right now" (the
+# send lock in notifications/send_lock.py). They are not failed attempts:
+# nothing is recorded and the next tick looks again.
+NOT_AN_ATTEMPT_CODES = {"send_in_progress", "recently_sent"}
+
+# A reminder can never succeed for these: no failure row, just skip.
+SKIP_CODES = {"guest_opted_out", "event_date_passed", "voice_unavailable"}
+
+
 @shared_task(name="invitations.send_due_reminders")
 def send_due_reminders():
     """Find guests whose reminder has come due and act on it.
 
-    Runs every N minutes via Celery Beat (see config/settings.py's
-    CELERY_BEAT_SCHEDULE). For each guest who:
-      - still has response_status == PENDING
+    Runs every N minutes via Celery Beat (the schedule is in
+    config/celery.py). For each guest who:
+      - still has response_status == PENDING and has not opted out
+      - is on an event that is not cancelled/completed and whose date has
+        not passed
       - has at least one successful (non-reminder) InvitationSend
       - has an applicable ReminderSchedule (individual or category-level)
       - is now past sent_at + delay_hours
       - has NOT already been SUCCESSFULLY reminded since that original send
 
-    ...this either sends the reminder immediately (Email/SMS/Voice Call -
-    channels the server can dispatch on its own) or queues a
-    PendingWhatsAppReminder for the organizer to one-click-send (WhatsApp
-    has no server-side auto-send path).
+    ...this either sends the reminder (Email/SMS - channels the server can
+    send on its own) or queues a PendingWhatsAppReminder for the organizer
+    to one-click-send. The reminder goes out over the SAME channel as the
+    original invitation. If the organizer's active template is now for
+    another event, the guest's existing invitation is sent again (F5).
 
-    The reminder goes out over the SAME channel the guest's invitation was
-    originally sent on (the organizer now picks the channel at send time,
-    so it can differ from the template's own channel).
-
-    Each guest is processed independently and a failure on one guest
-    (e.g. quota exhausted) does not stop the rest of the batch.
+    The provider is called OUTSIDE any database transaction, so no
+    subscription or platform-pool row lock is held while it answers (F2).
+    Every guest is handled on its own: any error is logged (ids only) and
+    the run carries on with the next guest (F3).
     """
 
     from guests.models import Guest
-    from invitations.models import InvitationSend, PendingWhatsAppReminder
-    from invitations.services import (
-        InvitationError,
-        get_active_filled_template,
-        get_applicable_schedule,
-    )
-    from notifications.services import NotificationError, send_reminder_to_guest
+    from invitations.models import InvitationSend
 
-    now = timezone.now()
+    today = timezone.localdate()
 
-    # Only guests that can possibly have a schedule (their own, or via their
-    # category) on events that are still running - not every guest on the
-    # platform on every tick.
+    # Only guests that can possibly be due: a schedule (their own, or via
+    # their category), a successful original send, still pending, not
+    # opted out, on an event that is still running and not yet past.
     candidates = (
         Guest.objects.filter(
             Q(reminder_schedules__is_active=True)
             | Q(category__reminder_schedules__is_active=True),
             response_status=Guest.ResponseStatus.PENDING,
+            contact_opt_out_at__isnull=True,
+            event__event_date__gte=today,
+            invitation_sends__status=InvitationSend.Status.SENT,
+            invitation_sends__is_reminder=False,
         )
         .exclude(event__status__in=["CANCELLED", "COMPLETED"])
         .select_related("event", "event__organizer", "category")
         .distinct()
     )
 
-    sent_count = 0
-    queued_count = 0
-    skipped_count = 0
+    counts = {"sent": 0, "queued_whatsapp": 0, "skipped": 0, "errors": 0}
 
     for guest in candidates:
-        schedule = get_applicable_schedule(guest)
+        try:
+            outcome = _process_guest(guest)
+        except Exception:
+            # Never let one guest stop the run for everyone else.
+            logger.exception("Reminder run: guest %s (event %s) failed unexpectedly.", guest.pk, guest.event_id)
+            outcome = "errors"
 
-        if schedule is None:
-            continue
+        if outcome in counts:
+            counts[outcome] += 1
 
-        original_send = (
-            InvitationSend.objects.filter(
-                event=guest.event,
-                guest=guest,
-                status=InvitationSend.Status.SENT,
-                is_reminder=False,
-            )
-            .order_by("-sent_at", "-created_at")
+    return counts
+
+
+def _process_guest(guest) -> str | None:
+    """Handle one candidate. Returns the counter to bump, or None."""
+
+    from guests.models import Guest
+    from invitations.models import InvitationSend, PendingWhatsAppReminder
+    from invitations.services import InvitationError, get_applicable_schedule
+    from notifications.services import NotificationError, send_reminder_to_guest
+
+    schedule = get_applicable_schedule(guest)
+
+    if schedule is None:
+        return None
+
+    original_send = (
+        InvitationSend.objects.filter(
+            event=guest.event,
+            guest=guest,
+            status=InvitationSend.Status.SENT,
+            is_reminder=False,
+        )
+        .order_by("-sent_at", "-created_at")
+        .first()
+    )
+
+    if original_send is None or original_send.sent_at is None:
+        return None
+
+    due_at = original_send.sent_at + timedelta(hours=schedule.delay_hours)
+
+    if timezone.now() < due_at:
+        return None
+
+    # Already reminded since the original send, or failed too often:
+    # don't try again on every Beat tick. Fewer than
+    # MAX_FAILED_REMINDER_ATTEMPTS failures are retried on the next tick.
+    if _reminder_blocked(guest, original_send) is not None:
+        return None
+
+    if original_send.channel == "VOICE_CALL":
+        # Voice calls are switched off; there is nothing to remind with.
+        return "skipped"
+
+    organizer = guest.event.organizer
+
+    if original_send.channel == "WHATSAPP":
+        _pending, created = PendingWhatsAppReminder.objects.get_or_create(
+            guest=guest,
+            defaults={"event": guest.event, "schedule": schedule, "due_at": due_at},
+        )
+        return "queued_whatsapp" if created else None
+
+    # Re-check under the guest's row lock (another overlapping run may have
+    # reminded the guest, or the guest replied), then COMMIT before calling
+    # the provider. A row another run holds is skipped this tick. The send
+    # itself is protected against overlap by the guest + channel send lock.
+    with transaction.atomic():
+        locked = (
+            Guest.objects.select_for_update(skip_locked=True)
+            .select_related("event")
+            .filter(pk=guest.pk)
             .first()
         )
 
-        if original_send is None or original_send.sent_at is None:
-            continue
+        if (
+            locked is None
+            or locked.response_status != Guest.ResponseStatus.PENDING
+            or _reminder_blocked(locked, original_send) is not None
+        ):
+            return None
 
-        due_at = original_send.sent_at + timedelta(hours=schedule.delay_hours)
+        failures_before = _failed_reminder_count(locked, original_send)
 
-        if now < due_at:
-            continue
+    try:
+        send_reminder_to_guest(
+            event=locked.event,
+            guest=locked,
+            organizer=organizer,
+            channel=original_send.channel,
+        )
+    except (InvitationError, NotificationError) as error:
+        code = getattr(error, "code", "error")
 
-        # Already reminded since the original send, or failed too often:
-        # don't try again on every Beat tick. Fewer than
-        # MAX_FAILED_REMINDER_ATTEMPTS failures are retried on the next tick.
-        if _reminder_blocked(guest, original_send) is not None:
-            continue
+        if code in NOT_AN_ATTEMPT_CODES:
+            return None
 
-        already_queued = PendingWhatsAppReminder.objects.filter(guest=guest).exists()
+        if code in SKIP_CODES:
+            return "skipped"
 
-        if already_queued:
-            continue
+        # Quota exhausted, provider error... Always leave exactly one FAILED
+        # row per attempt, so it counts towards MAX_FAILED_REMINDER_ATTEMPTS.
+        if _failed_reminder_count(locked, original_send) == failures_before:
+            _record_failed_reminder(locked, original_send, organizer, error.message)
 
-        organizer = guest.event.organizer
-        active = get_active_filled_template(organizer)
+        logger.warning(
+            "Reminder for guest %s failed (%s): attempt %s of %s.",
+            locked.pk, code, failures_before + 1, MAX_FAILED_REMINDER_ATTEMPTS,
+        )
+        return "skipped"
+    except Exception:
+        # Unexpected (storage, database...): still counts as an attempt, so
+        # a guest that always crashes is given up on after the cap.
+        if _failed_reminder_count(locked, original_send) == failures_before:
+            _record_failed_reminder(locked, original_send, organizer, "Reminder could not be sent (unexpected error).")
+        raise
 
-        if active is None or active.event_id != guest.event_id:
-            # Nothing sensible to remind with right now - skip silently,
-            # reconsidered on the next tick.
-            skipped_count += 1
-            continue
-
-        if original_send.channel == "WHATSAPP":
-            PendingWhatsAppReminder.objects.create(
-                event=guest.event,
-                guest=guest,
-                schedule=schedule,
-                due_at=due_at,
-            )
-            queued_count += 1
-            continue
-
-        # Lock the guest row for the send, so two overlapping runs can't
-        # both remind the same guest. A row another run holds is skipped.
-        # Everything is re-checked once the lock is held, because another
-        # run may have sent (or the guest replied) since the check above.
-        failed_attempt = False
-
-        with transaction.atomic():
-            locked = (
-                Guest.objects.select_for_update(skip_locked=True)
-                .select_related("event")
-                .filter(pk=guest.pk)
-                .first()
-            )
-
-            if (
-                locked is None
-                or locked.response_status != Guest.ResponseStatus.PENDING
-                or _reminder_blocked(locked, original_send) is not None
-            ):
-                continue
-
-            failures_before = _failed_reminder_count(locked, original_send)
-
-            try:
-                send_reminder_to_guest(
-                    event=locked.event,
-                    guest=locked,
-                    organizer=organizer,
-                    channel=original_send.channel,
-                )
-            except (InvitationError, NotificationError) as error:
-                # Quota exhausted, template misconfigured, provider error...
-                # Always leave exactly one FAILED row per attempt, so the
-                # attempt counts towards MAX_FAILED_REMINDER_ATTEMPTS.
-                if _failed_reminder_count(locked, original_send) == failures_before:
-                    _record_failed_reminder(locked, original_send, organizer, error.message)
-
-                failed_attempt = True
-                logger.warning(
-                    "Reminder for guest %s failed (%s): attempt %s of %s.",
-                    locked.pk,
-                    getattr(error, "code", "error"),
-                    failures_before + 1,
-                    MAX_FAILED_REMINDER_ATTEMPTS,
-                )
-
-        if failed_attempt:
-            skipped_count += 1
-        else:
-            sent_count += 1
-
-    return {"sent": sent_count, "queued_whatsapp": queued_count, "skipped": skipped_count}
+    return "sent"

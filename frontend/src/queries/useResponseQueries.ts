@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getInvitationByToken, submitGuestResponse } from "@/api/responses.api";
-import type { SubmitResponsePayload } from "@/types/response.types";
+import { getInvitationByToken, setContactOptOut, submitGuestResponse } from "@/api/responses.api";
+import type { InvitationPublicDetails, SubmitResponsePayload } from "@/types/response.types";
 
 export const responseKeys = {
   all: ["invitation-response"] as const,
@@ -28,6 +28,24 @@ export function useSubmitGuestResponse(responseToken: string | undefined) {
       if (responseToken) {
         queryClient.invalidateQueries({ queryKey: responseKeys.detail(responseToken) });
       }
+    },
+  });
+}
+
+export function useContactOptOut(responseToken: string | undefined) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (optOut: boolean) => setContactOptOut(responseToken as string, optOut),
+    onSuccess: (result) => {
+      if (!responseToken) return;
+      // Update the page straight away, then refetch to stay in step.
+      queryClient.setQueryData(
+        responseKeys.detail(responseToken),
+        (previous: InvitationPublicDetails | undefined) =>
+          previous ? { ...previous, contact_opted_out: result.contact_opted_out } : previous
+      );
+      queryClient.invalidateQueries({ queryKey: responseKeys.detail(responseToken) });
     },
   });
 }

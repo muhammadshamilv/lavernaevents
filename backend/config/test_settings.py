@@ -5,7 +5,7 @@ any real provider.
 
 What it does:
 * Uses a throwaway SQLite database, whatever DB_* says in .env.
-* Blanks every provider key (Brevo, Fast2SMS, Plivo, Twilio, Supabase
+* Blanks every provider key (Brevo, Fast2SMS, Supabase
   storage, Redis) BEFORE the main settings are read. python-decouple reads
   real environment variables before backend/.env, so these blanks win over
   anything in .env. Code that reads a key at runtime with decouple.config()
@@ -33,19 +33,18 @@ _FORCED_ENV = {
     "SECURE_SSL_REDIRECT": "False",
     # Outside services: all off.
     "OTP_DELIVERY": "console",
-    "SMS_PROVIDER": "fast2sms",
     "FAST2SMS_API_KEY": "",
+    "FAST2SMS_SENDER_ID": "",
+    "FAST2SMS_OTP_TEMPLATE_ID": "",
+    "FAST2SMS_ROUTE": "",
+    "FAST2SMS_TEMPLATE_ID": "",
+    "FAST2SMS_VARIABLES": "",
+    "FAST2SMS_REMINDER_TEMPLATE_ID": "",
+    "FAST2SMS_REMINDER_VARIABLES": "",
     "BREVO_API_KEY": "",
     "EMAIL_HOST": "",
     "AWS_STORAGE_BUCKET_NAME": "",
     "REDIS_URL": "",
-    "PLIVO_AUTH_ID": "",
-    "PLIVO_AUTH_TOKEN": "",
-    "PLIVO_FROM_NUMBER": "",
-    "TWILIO_ACCOUNT_SID": "",
-    "TWILIO_AUTH_TOKEN": "",
-    "TWILIO_FROM_NUMBER": "",
-    "TWILIO_SMS_FROM_NUMBER": "",
     "PUBLIC_BACKEND_URL": "",
     "PROXY_SHARED_SECRET": "",
     "RAZORPAY_KEY_ID": "rzp_test_placeholder",

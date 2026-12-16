@@ -1,6 +1,7 @@
 import { apiClient } from "./client";
 import type { ApiResponse } from "@/types/api.types";
 import type {
+  ContactOptOutResult,
   InvitationPublicDetails,
   SubmitResponsePayload,
   SubmitResponseResult,
@@ -35,6 +36,19 @@ export async function submitGuestResponse(
   const response = await apiClient.post<ApiResponse<SubmitResponseResult>>(
     `/respond/${responseToken}/`,
     payload
+  );
+  return response.data.data;
+}
+
+/** The guest asks not to be contacted again (optOut=true) or takes it back.
+ *  Public, token-based like the calls above. */
+export async function setContactOptOut(
+  responseToken: string,
+  optOut: boolean
+): Promise<ContactOptOutResult> {
+  const response = await apiClient.post<ApiResponse<ContactOptOutResult>>(
+    `/respond/${responseToken}/opt-out/`,
+    { opt_out: optOut }
   );
   return response.data.data;
 }

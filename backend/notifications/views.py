@@ -3,12 +3,10 @@ import logging
 from common.permissions import IsOrganizer
 from events.models import Event
 from guests.models import Guest
-from django.conf import settings
-from django.http import HttpResponse
 from invitations.services import InvitationError
 from rest_framework import status
 from rest_framework.generics import ListAPIView
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -20,9 +18,6 @@ from .serializers import (
 )
 from .services import (
     NotificationError,
-    apply_voice_call_status_callback,
-    build_voice_message,
-    get_voice_settings,
     mark_whatsapp_as_sent,
     retry_notification,
     send_active_template_to_guest,
@@ -47,13 +42,16 @@ ERROR_STATUS_MAP = {
     "bulk_not_supported": status.HTTP_400_BAD_REQUEST,
     "no_active_template": status.HTTP_409_CONFLICT,
     "active_template_wrong_event": status.HTTP_409_CONFLICT,
-    "voice_not_configured": status.HTTP_503_SERVICE_UNAVAILABLE,
-    "voice_call_failed": status.HTTP_502_BAD_GATEWAY,
+    "voice_unavailable": status.HTTP_400_BAD_REQUEST,
+    "send_in_progress": status.HTTP_409_CONFLICT,
+    "recently_sent": status.HTTP_409_CONFLICT,
+    "guest_opted_out": status.HTTP_409_CONFLICT,
     "voice_call_limit_exceeded": status.HTTP_409_CONFLICT,
     "voice_call_not_available": status.HTTP_409_CONFLICT,
     "invitation_limit_exceeded": status.HTTP_409_CONFLICT,
     "platform_pool_exhausted": status.HTTP_503_SERVICE_UNAVAILABLE,
     "event_not_active": status.HTTP_409_CONFLICT,
+    "event_date_passed": status.HTTP_409_CONFLICT,
     "not_retryable": status.HTTP_409_CONFLICT,
     "guest_already_responded": status.HTTP_409_CONFLICT,
     "no_previous_invitation": status.HTTP_409_CONFLICT,
@@ -146,8 +144,6 @@ class SendInvitationView(APIView):
 
         if log.channel == NotificationLog.Channel.WHATSAPP:
             message = "WhatsApp invitation ready."
-        elif log.channel == NotificationLog.Channel.VOICE_CALL:
-            message = "Call initiated - the guest's phone is ringing."
         else:
             message = f"Invitation sent successfully via {log.get_channel_display()}."
 
@@ -161,7 +157,7 @@ class SendInvitationView(APIView):
         )
 
 class SendBulkInvitationsView(APIView):
-    """Send ONE BATCH of a bulk Email / SMS / Voice Call send.
+    """Send ONE BATCH of a bulk Email / SMS send.
 
     The frontend calls this repeatedly, feeding back `next_after_id`
     until `has_more` is false, which gives live progress and keeps each
@@ -327,125 +323,11 @@ class EventNotificationLogListView(ListAPIView):
         )
 
 # ---------------------------------------------------------------------
-# Plivo webhooks (called BY Plivo, not by our frontend)
-# ---------------------------------------------------------------------
-#
-# No cookie / JWT is possible here, so both views are AllowAny. They are
-# protected by checking Plivo's X-Plivo-Signature-V3 header against
-# PLIVO_AUTH_TOKEN, so only Plivo can read a call's script or report its
-# result. Set PLIVO_VALIDATE_SIGNATURE=False only for local experiments.
-
-def _plivo_request_is_genuine(request) -> bool:
-    from decouple import config
-
-    if not config("PLIVO_VALIDATE_SIGNATURE", default=True, cast=bool):
-        return True
-
-    auth_token = config("PLIVO_AUTH_TOKEN", default="")
-    signature = request.META.get("HTTP_X_PLIVO_SIGNATURE_V3", "")
-    nonce = request.META.get("HTTP_X_PLIVO_SIGNATURE_V3_NONCE", "")
-
-    if not (auth_token and signature and nonce):
-        return False
-
-    # Plivo signed the PUBLIC url it called, which behind a proxy is not
-    # the url Django sees - so rebuild it from PUBLIC_BACKEND_URL.
-    public_base = (getattr(settings, "PUBLIC_BACKEND_URL", "") or "").rstrip("/")
-    url = f"{public_base}{request.path}" if public_base else request.build_absolute_uri()
-
-    if request.META.get("QUERY_STRING"):
-        url = f"{url}?{request.META['QUERY_STRING']}"
-
-    params = {key: value for key, value in request.POST.items()}
-
-    try:
-        from plivo.utils import validate_v3_signature
-
-        return bool(
-            validate_v3_signature(request.method, url, nonce, auth_token, signature, params)
-        )
-
-    except Exception:
-        logger.exception("Plivo signature check could not run")
-        return False
-
-
-def _plivo_xml_response(inner: str, http_status: int = status.HTTP_200_OK) -> HttpResponse:
-    return HttpResponse(
-        f'<?xml version="1.0" encoding="UTF-8"?><Response>{inner}</Response>',
-        content_type="text/xml",
-        status=http_status,
-    )
-
-
-class VoiceAnswerView(APIView):
-    """Return the Plivo XML Plivo fetches when a voice call is answered."""
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request, log_pk):
-        if not _plivo_request_is_genuine(request):
-            return HttpResponse("Forbidden", status=status.HTTP_403_FORBIDDEN)
-
-        log = NotificationLog.objects.filter(
-            pk=log_pk,
-            channel=NotificationLog.Channel.VOICE_CALL,
-        ).select_related("invitation", "invitation__event", "invitation__guest").first()
-
-        if log is None:
-            return _plivo_xml_response("<Speak>Invitation not found.</Speak>", status.HTTP_404_NOT_FOUND)
-
-        message = build_voice_message(log.invitation)
-
-        # Voice + language come from VOICE_CALL_LANGUAGE ("en" / "ml").
-        voice, language = get_voice_settings()
-
-        escaped_message = (
-            message.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-        )
-
-        escaped_voice = voice.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
-        escaped_language = language.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
-
-        return _plivo_xml_response(
-            f'<Speak voice="{escaped_voice}" language="{escaped_language}">{escaped_message}</Speak>'
-        )
-
-
-class PlivoCallStatusCallbackView(APIView):
-    """Receive Plivo's hangup callback and update the NotificationLog."""
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request, log_pk):
-        if not _plivo_request_is_genuine(request):
-            return HttpResponse("Forbidden", status=status.HTTP_403_FORBIDDEN)
-
-        log = NotificationLog.objects.filter(
-            pk=log_pk,
-            channel=NotificationLog.Channel.VOICE_CALL,
-        ).select_related("guest").first()
-
-        if log is None:
-            return Response(status=status.HTTP_404_NOT_FOUND)
-
-        call_status = str(request.data.get("CallStatus", "")).strip().lower()
-
-        apply_voice_call_status_callback(log, call_status)
-
-        return Response(status=status.HTTP_200_OK)
-
-
-# ---------------------------------------------------------------------
 # Reminders
 # ---------------------------------------------------------------------
 
 class SendReminderView(APIView):
-    """Manually trigger a reminder send right now (Email/SMS/Voice Call -
+    """Manually trigger a reminder send right now (Email/SMS -
     WhatsApp goes through SendPendingWhatsAppReminderView instead).
 
     Without an explicit `channel`, the reminder uses the channel this
@@ -537,7 +419,13 @@ class SendPendingWhatsAppReminderView(APIView):
         except (InvitationError, NotificationError) as error:
             # A reminder that can never be sent (guest already replied, event
             # closed) would otherwise sit in the list forever.
-            if error.code in ("guest_already_responded", "no_previous_invitation", "event_not_active"):
+            if error.code in (
+                "guest_already_responded",
+                "no_previous_invitation",
+                "event_not_active",
+                "event_date_passed",
+                "guest_opted_out",
+            ):
                 pending.delete()
 
             return _send_error_response(error)

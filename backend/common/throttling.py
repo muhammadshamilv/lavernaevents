@@ -8,7 +8,7 @@ called, so no view file needs editing:
   the table VIEW_RULES below (keyed by the view's class name) is used;
 * every request is ALSO counted against a generous catch-all
   ("user" for signed-in people, "anon" per IP for everyone else);
-* webhook views (signature-checked, called by Razorpay/Plivo servers) are
+* webhook views (signature-checked, called by Razorpay's servers) are
   exempt, because many requests legitimately come from a few shared IPs.
 
 ``kind`` is what the counter is keyed on:
@@ -51,6 +51,7 @@ VIEW_RULES = {
     "InvitationResponsePageView": (("guest_public", "ip"),),
     "InvitationCalendarView": (("guest_public", "ip"),),
     "InvitationSharePreviewView": (("guest_public", "ip"),),
+    "InvitationOptOutView": (("guest_public", "ip"),),
     "PublicReviewsView": (("guest_public", "ip"),),
     "ScannedEventView": (("guest_public", "ip"),),
     "GuestSelfieMatchView": (("selfie", "ip"), ("selfie_hour", "ip")),
@@ -62,6 +63,9 @@ VIEW_RULES = {
     "SendBulkInvitationsView": (("send", "user"),),
     "SendReminderView": (("send", "user"),),
     "SendPendingWhatsAppReminderView": (("send", "user"),),
+    "RetryNotificationView": (("send", "user"),),
+    "ActiveFilledTemplatePreviewView": (("render", "user"),),
+    "InvitationReportPdfView": (("render", "user"),),
     # Payments: every call reaches Razorpay's API
     "CreateCheckoutSessionView": (("payment_create", "user"),),
     "CreateTopupCheckoutSessionView": (("payment_create", "user"),),
@@ -70,10 +74,8 @@ VIEW_RULES = {
     "VerifyCheckoutView": (("payment_status", "user"),),
 }
 
-# Called by Razorpay / Plivo servers; protected by signature checks instead.
-EXEMPT_VIEWS = frozenset(
-    {"RazorpayWebhookView", "VoiceAnswerView", "PlivoCallStatusCallbackView"}
-)
+# Called by Razorpay's servers; protected by a signature check instead.
+EXEMPT_VIEWS = frozenset({"RazorpayWebhookView"})
 
 # Methods that never change anything are not counted against "send"/"upload"
 # style rules (listing a gallery is not an upload).

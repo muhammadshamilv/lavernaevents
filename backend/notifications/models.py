@@ -5,12 +5,9 @@ from django.db import models
 class NotificationLog(TimeStampedModel):
     """Tracks an invitation send attempt through any channel.
 
-    Phase 21: added VOICE_CALL to Channel, and call_sid to store the voice
-    provider's reference for the call (now Plivo's request id; older rows
-    hold a Twilio CallSid) - used by the admin/organizer to look up a call in
-    the provider's console. The row is updated by the provider's status
-    callback when the call's outcome becomes known (see
-    notifications/views.py's PlivoCallStatusCallbackView).
+    VOICE_CALL and call_sid stay for the history of calls placed while
+    voice invitations existed. Voice calls are switched off now (Fast2SMS
+    cannot speak a custom invitation), so no new VOICE_CALL rows are made.
     """
 
     class Channel(models.TextChoices):
@@ -23,10 +20,9 @@ class NotificationLog(TimeStampedModel):
         LINK_GENERATED = "LINK_GENERATED", "Link Generated"
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
-        # Phase 21: a voice call is asynchronous - initiating it only
-        # confirms Plivo ACCEPTED the request to place the call, not
-        # that the guest actually answered. The real outcome arrives
-        # later via Plivo's hangup (status) callback webhook.
+        # Old voice calls only: the call was placed and its outcome never
+        # arrived. `manage.py close_stale_voice_calls` turns these into
+        # FAILED; nothing creates new ones.
         CALLING = "CALLING", "Calling"
 
     invitation = models.ForeignKey(
@@ -56,7 +52,7 @@ class NotificationLog(TimeStampedModel):
     call_sid = models.CharField(
         max_length=64,
         blank=True,
-        help_text="Voice provider's id for this call (Plivo request id; older rows hold a Twilio CallSid). Populated only for the Voice Call channel.",
+        help_text="Voice provider's id for a past voice call. Kept for history; voice calls are switched off.",
     )
 
     status = models.CharField(

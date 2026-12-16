@@ -402,6 +402,13 @@ class InvitationSend(TimeStampedModel):
     class Meta:
         db_table = "invitation_sends"
         ordering = ["-created_at"]
+        indexes = [
+            # The reminder task and the reports filter on exactly these.
+            models.Index(
+                fields=["event", "guest", "is_reminder", "status"],
+                name="inv_sends_reminder_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.channel} to {self.guest.name} ({self.status})"

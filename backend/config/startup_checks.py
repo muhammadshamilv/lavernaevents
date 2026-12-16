@@ -66,3 +66,34 @@ def check_payments_env(
             + " ".join(problems)
             + " Set them, or set PAYMENTS_ENABLED=False."
         )
+
+
+OTP_SMS_VARIABLES = ("FAST2SMS_API_KEY", "FAST2SMS_SENDER_ID", "FAST2SMS_OTP_TEMPLATE_ID")
+
+
+def check_otp_sms_env(*, debug: bool, otp_delivery: str, values: dict) -> None:
+    """With DEBUG off and "sms" in OTP_DELIVERY, the OTP SMS settings must be
+    set, because OTP SMS only ever goes out on the DLT route (no fallback).
+
+    `values` maps each name in OTP_SMS_VARIABLES to its value. The message
+    names the missing variables only, never a value. With OTP_DELIVERY=email
+    (no "sms") nothing is required, so a deployment can run before the DLT
+    template is approved.
+    """
+
+    if debug:
+        return
+
+    modes = {mode.strip().lower() for mode in (otp_delivery or "").split(",")}
+
+    if "sms" not in modes:
+        return
+
+    missing = [name for name in OTP_SMS_VARIABLES if not str(values.get(name) or "").strip()]
+
+    if missing:
+        raise ImproperlyConfigured(
+            "OTP_DELIVERY includes sms but OTP SMS is not configured. Missing: "
+            + ", ".join(missing)
+            + ". Set them, or remove sms from OTP_DELIVERY."
+        )

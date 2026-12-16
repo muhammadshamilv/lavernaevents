@@ -58,6 +58,7 @@ class GuestSerializer(serializers.ModelSerializer):
             "response_status",
             "responded_at",
             "decline_reason",
+            "contact_opt_out_at",
             "notes",
             "created_at",
             "updated_at",
@@ -70,6 +71,7 @@ class GuestSerializer(serializers.ModelSerializer):
             "response_status",
             "responded_at",
             "decline_reason",
+            "contact_opt_out_at",
             "created_at",
             "updated_at",
         )

@@ -1,9 +1,10 @@
 import logging
 import re
 import time
+from datetime import timedelta
 from email.utils import formataddr, parseaddr
 
-from common.phone import default_country_code, stored_number_to_digits
+from common.phone import stored_number_to_digits
 from decouple import config
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -24,7 +25,9 @@ from invitations.services import (
 from memberships.services import release_send_quota, reserve_send_quota
 from memberships.utils import LimitExceededError
 
-from .dlt import dlt_alphanumeric, join_variable_values
+from . import fast2sms
+from .send_lock import RECENTLY_SENT_MESSAGE, guest_channel_lock, recently_sent
+from .dlt import dlt_alphanumeric, dlt_time, join_variable_values
 from .models import NotificationLog
 
 
@@ -51,9 +54,35 @@ BULK_STOP_CODES = {
     "platform_pool_exhausted",
     "no_active_template",
     "active_template_wrong_event",
-    "voice_not_configured",
+    "voice_unavailable",
     "sms_not_configured",
     "event_not_active",
+    "event_date_passed",
+}
+
+
+VOICE_UNAVAILABLE_MESSAGE = (
+    "Voice call invitations are not available. Please send by SMS, WhatsApp or Email instead."
+)
+
+
+def voice_unavailable_error() -> "NotificationError":
+    """Voice calls are switched off: Fast2SMS (the only messaging provider)
+    can play one pre-approved recording but cannot speak a guest's own
+    invitation. Plan/top-up voice quota data is kept as it is."""
+
+    return NotificationError(VOICE_UNAVAILABLE_MESSAGE, code="voice_unavailable")
+
+
+GUEST_OPTED_OUT_MESSAGE = "This guest asked not to be contacted again, so nothing was sent."
+
+# Per-guest errors a bulk run reports as "skipped" (nothing was attempted
+# for that guest), with the short reason shown in the results list.
+BULK_SKIP_MESSAGES = {
+    "missing_email": "No email address.",
+    "send_in_progress": "Already being sent by another send.",
+    "recently_sent": "Sent a moment ago.",
+    "guest_opted_out": "Asked not to be contacted.",
 }
 
 
@@ -223,129 +252,6 @@ def build_sms_text(invitation: Invitation, response_link: str, is_reminder: bool
     return prefix + suffix
 
 
-_ML_WEEKDAYS = ["തിങ്കൾ", "ചൊവ്വ", "ബുധൻ", "വ്യാഴം", "വെള്ളി", "ശനി", "ഞായർ"]
-_ML_MONTHS = [
-    "ജനുവരി", "ഫെബ്രുവരി", "മാർച്ച്", "ഏപ്രിൽ", "മേയ്", "ജൂൺ",
-    "ജൂലൈ", "ഓഗസ്റ്റ്", "സെപ്റ്റംബർ", "ഒക്ടോബർ", "നവംബർ", "ഡിസംബർ",
-]
-
-
-def _voice_language() -> str:
-    """"ml" (Malayalam) or "en" (English), chosen by VOICE_CALL_LANGUAGE."""
-
-    return "ml" if config("VOICE_CALL_LANGUAGE", default="en").strip().lower() == "ml" else "en"
-
-
-def get_voice_settings() -> tuple[str, str]:
-    """(Plivo <Speak> voice, language code) for the call, chosen by
-    VOICE_CALL_LANGUAGE: "en" (English) or "ml" (Malayalam).
-
-    Defaults are Plivo's standard voice with en-GB for English and ml-IN for
-    Malayalam. Override with VOICE_CALL_VOICE (for example "Polly.Aditi")
-    and VOICE_CALL_SPEAK_LANGUAGE (for example "en-IN") once you have
-    confirmed in your Plivo console that the voice / language is available.
-    """
-
-    voice = config("VOICE_CALL_VOICE", default="WOMAN").strip() or "WOMAN"
-
-    if _voice_language() == "ml":
-        default_language = "ml-IN"
-    else:
-        default_language = "en-GB"
-
-    language = config("VOICE_CALL_SPEAK_LANGUAGE", default=default_language).strip() or default_language
-
-    return voice, language
-
-
-def _spoken_time_ml(value) -> str:
-    """"7:30 PM" -> "വൈകുന്നേരം 7 മണി 30 മിനിറ്റ്" (period of day + hour)."""
-
-    hour = value.hour
-
-    if hour < 12:
-        period = "രാവിലെ"
-    elif hour < 16:
-        period = "ഉച്ചയ്ക്ക്"
-    elif hour < 19:
-        period = "വൈകുന്നേരം"
-    else:
-        period = "രാത്രി"
-
-    spoken = f"{value.hour % 12 or 12} മണി"
-
-    if value.minute:
-        spoken += f" {value.minute} മിനിറ്റ്"
-
-    return f"{period} {spoken}"
-
-
-def _build_voice_message_ml(invitation: Invitation) -> str:
-    event = invitation.event
-    guest = invitation.guest
-
-    day = event.event_date
-    when = f"{day.day} {_ML_MONTHS[day.month - 1]}, {_ML_WEEKDAYS[day.weekday()]}"
-
-    if getattr(event, "event_end_time", None):
-        at = f"{_spoken_time_ml(event.event_time)} മുതൽ {_spoken_time_ml(event.event_end_time)} വരെ"
-    else:
-        at = _spoken_time_ml(event.event_time)
-
-    venue = f" {event.venue_name} ൽ വെച്ച്." if event.venue_name else ""
-
-    host = event.host_name or getattr(event.organizer, "full_name", "") or ""
-    inviter = f"{host} നിങ്ങളെ" if host else "നിങ്ങളെ"
-
-    return (
-        f"നമസ്കാരം {guest.name}. {inviter} {event.name} എന്ന പരിപാടിയിലേക്ക് ക്ഷണിക്കുന്നു. "
-        f"{when}, {at}.{venue} "
-        f"ക്ഷണക്കത്ത് നിങ്ങളുടെ സന്ദേശങ്ങളിൽ അയച്ചിട്ടുണ്ട്. നന്ദി."
-    )
-
-
-def build_voice_message(invitation: Invitation) -> str:
-    """The short script read aloud on the voice call (about 15 seconds).
-
-    It is built from the guest and event at the moment the call connects,
-    so the name, event, date, time and venue are always the current ones.
-    The language follows VOICE_CALL_LANGUAGE ("en" or "ml").
-    """
-
-    if _voice_language() == "ml":
-        return _build_voice_message_ml(invitation)
-
-    event = invitation.event
-    guest = invitation.guest
-
-    day = event.event_date
-    when = f"{day.strftime('%A')}, {day.day} {day.strftime('%B')}"
-
-    if getattr(event, "event_end_time", None):
-        at = f"from {_spoken_time(event.event_time)} to {_spoken_time(event.event_end_time)}"
-    else:
-        at = f"at {_spoken_time(event.event_time)}"
-
-    venue = f", at {event.venue_name}" if event.venue_name else ""
-
-    host = event.host_name or getattr(event.organizer, "full_name", "") or ""
-    inviter = f"{host} invites you" if host else "You are invited"
-
-    return (
-        f"Hello {guest.name}. {inviter} to {event.name}, "
-        f"on {when}, {at}{venue}. "
-        f"Please check your messages for the invitation. Thank you."
-    )
-
-
-def _spoken_time(value) -> str:
-    """"7:30 PM" read naturally: "7 PM" on the hour."""
-
-    text = value.strftime("%I:%M %p").lstrip("0")
-
-    return text.replace(":00", "")
-
-
 def normalize_phone_digits(mobile_number: str) -> str:
     """A guest's stored number as digits WITH the country code, e.g.
     "9188560170" -> "919188560170" and "447911123456" -> "447911123456".
@@ -367,12 +273,6 @@ def build_wa_link(invitation, message: str) -> str:
     return f"https://wa.me/{mobile_number}?text={quote(message)}"
 
 
-def _format_e164(mobile_number: str) -> str:
-    """Format a guest's stored mobile number as E.164 for Twilio."""
-
-    return f"+{normalize_phone_digits(mobile_number)}"
-
-
 def _build_message_for_channel(invitation: Invitation, channel: str, is_reminder: bool = False) -> str:
     """Build the right message text for the channel being used."""
 
@@ -384,9 +284,6 @@ def _build_message_for_channel(invitation: Invitation, channel: str, is_reminder
             build_response_link(invitation.response_token, query_style=True),
             is_reminder,
         )
-
-    if channel == NotificationLog.Channel.VOICE_CALL:
-        return build_voice_message(invitation)
 
     if channel == NotificationLog.Channel.WHATSAPP:
         # The share link shows the invitation card as a picture preview in
@@ -607,7 +504,12 @@ def _send_via_email(invitation, message: str, organizer=None, is_reminder: bool 
         email.send(fail_silently=False)
 
     except Exception as exc:
-        logger.exception("Invitation email to %s failed", guest.email)
+        # Ids and the error type only: provider messages often repeat the
+        # address (F12). The full text stays on the organizer's own log row.
+        logger.error(
+            "Invitation email failed (guest=%s, invitation=%s): %s",
+            guest.pk, invitation.pk, exc.__class__.__name__,
+        )
 
         log.status = NotificationLog.Status.FAILED
         log.failure_reason = str(exc)[:255]
@@ -624,78 +526,21 @@ def _send_via_email(invitation, message: str, organizer=None, is_reminder: bool 
     return log
 
 
-# Plain-language reasons for the Twilio errors organizers actually hit.
-_TWILIO_ERROR_HINTS = {
-    20003: "Twilio rejected the login (Account SID / Auth Token are wrong).",
-    21211: "That mobile number is not valid.",
-    21214: "That mobile number cannot receive messages.",
-    21408: "Twilio is not allowed to send to this country yet (enable it under Messaging / Voice geo permissions).",
-    21606: "The 'from' number is not a Twilio number that can send SMS.",
-    21608: "Trial account: this number is not verified in Twilio. Verify it under Verified Caller IDs, or upgrade.",
-    21610: "This guest has opted out of messages.",
-    21612: "Twilio cannot send from this number to that destination.",
-    21614: "That mobile number is not a valid mobile number.",
-    21215: "Calls to this country are not enabled (Voice geo permissions).",
-    21219: "Trial account: this number is not verified in Twilio. Verify it under Verified Caller IDs, or upgrade.",
-    21210: "The 'from' number is not a verified or owned Twilio number.",
-    21212: "The 'from' number is not a valid phone number.",
-    30003: "The phone could not be reached.",
-    30004: "The message was blocked by the guest's phone or carrier.",
-    30005: "The number does not exist or is not in service.",
-    30006: "The number is a landline or unreachable carrier.",
-    30007: "The carrier filtered the message (common for India without DLT registration).",
-    30008: "The message could not be delivered (carrier error).",
-}
-
-
-def _twilio_client(account_sid: str, auth_token: str):
-    """Twilio client with a request timeout, so a slow Twilio can never hang
-    a web worker indefinitely."""
-
-    from twilio.http.http_client import TwilioHttpClient
-    from twilio.rest import Client
-
-    return Client(account_sid, auth_token, http_client=TwilioHttpClient(timeout=15))
-
-
-def _twilio_failure(exc: Exception, what: str) -> tuple[str, str]:
-    """Turn a Twilio exception into (message for the organizer, text for
-    the log row). Also logs the full error for the server logs."""
-
-    code = getattr(exc, "code", None)
-    twilio_message = getattr(exc, "msg", "") or str(exc)
-
-    logger.error("Twilio %s failed: code=%s message=%s", what, code, twilio_message)
-
-    hint = _TWILIO_ERROR_HINTS.get(code)
-
-    if hint:
-        shown = f"{what} failed: {hint} (Twilio code {code})"
-    elif code:
-        shown = f"{what} failed (Twilio code {code}): {twilio_message[:140]}"
-    else:
-        shown = f"{what} failed: {twilio_message[:160]}"
-
-    return shown, f"{code or ''} {twilio_message}".strip()[:255]
-
-
 def _fast2sms_failure(response_json: dict, http_status: int) -> tuple[str, str]:
     """(organizer message, log text) for a failed Fast2SMS response."""
 
-    raw = response_json.get("message", "")
-    detail = ", ".join(str(m) for m in raw) if isinstance(raw, list) else str(raw)
-    detail = detail or f"HTTP {http_status}"
+    detail = fast2sms.response_detail(response_json, http_status)
     code = response_json.get("status_code", http_status)
 
-    logger.error("Fast2SMS failed: code=%s message=%s", code, detail)
+    logger.error("Fast2SMS failed: code=%s message=%s", code, detail[:200])
 
     lowered = detail.lower()
 
-    if "balance" in lowered or "insufficient" in lowered or code == 999:
+    if "balance" in lowered or "insufficient" in lowered or code in (416, 999):
         shown = "SMS failed: the Fast2SMS wallet has no balance. Please recharge it."
     elif "invalid authentication" in lowered or code == 412:
         shown = "SMS failed: the Fast2SMS API key is wrong."
-    elif "template" in lowered or "sender" in lowered:
+    elif "template" in lowered or "sender" in lowered or "message id" in lowered or code in (424, 425):
         shown = f"SMS failed: Fast2SMS rejected the sender ID / template ({detail[:120]})."
     else:
         shown = f"SMS failed (Fast2SMS code {code}): {detail[:140]}"
@@ -703,35 +548,46 @@ def _fast2sms_failure(response_json: dict, http_status: int) -> tuple[str, str]:
     return shown, f"{code} {detail}"[:255]
 
 
-def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> NotificationLog:
-    """Send the SMS through Fast2SMS (Indian numbers).
+def _fast2sms_route() -> str:
+    """"dlt" always in production. The free-text "q" route (no DLT, for
+    local testing only) is honoured only when DEBUG is on."""
 
-    FAST2SMS_ROUTE=dlt (default, production): uses the DLT-approved
-    sender id + Fast2SMS message id; the template variables are filled from
+    route = (config("FAST2SMS_ROUTE", default="dlt") or "dlt").strip().lower()
+
+    return "q" if route == "q" and settings.DEBUG else "dlt"
+
+
+def _mark_failed(log, reason: str) -> None:
+    log.status = NotificationLog.Status.FAILED
+    log.failure_reason = reason[:255]
+    log.save(update_fields=["status", "failure_reason", "updated_at"])
+
+
+def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> NotificationLog:
+    """Send the SMS through Fast2SMS's DLT route (Indian numbers only).
+
+    Sender FAST2SMS_SENDER_ID and the Message ID FAST2SMS_TEMPLATE_ID (from
+    Fast2SMS's DLT Manager); the template variables are filled from
     FAST2SMS_VARIABLES (default "name,event,date,link", in template order).
     Reminders use FAST2SMS_REMINDER_TEMPLATE_ID / FAST2SMS_REMINDER_VARIABLES
-    when those are set, and otherwise the invitation template as before.
+    when those are set, and otherwise the invitation template.
     Names go into {#alphanumeric#} slots, so they are cleaned and cut to
     40 characters first; the link is the query style registered with DLT.
-    FAST2SMS_ROUTE=q (quick route, no DLT, for testing): sends free text.
+    FAST2SMS_ROUTE=q (free text, no DLT) works only with DEBUG on.
     """
 
-    import requests
-
-    api_key = config("FAST2SMS_API_KEY", default="")
-    route = config("FAST2SMS_ROUTE", default="dlt").strip().lower()
-    sender_id = config("FAST2SMS_SENDER_ID", default="")
-    template_id = config("FAST2SMS_TEMPLATE_ID", default="")
-    variable_names = config("FAST2SMS_VARIABLES", default="name,event,date,link")
+    api_key = (config("FAST2SMS_API_KEY", default="") or "").strip()
+    route = _fast2sms_route()
+    sender_id = (config("FAST2SMS_SENDER_ID", default="") or "").strip()
+    template_id = (config("FAST2SMS_TEMPLATE_ID", default="") or "").strip()
+    variable_names = config("FAST2SMS_VARIABLES", default="") or "name,event,date,link"
 
     if is_reminder:
-        template_id = config("FAST2SMS_REMINDER_TEMPLATE_ID", default="") or template_id
+        template_id = (config("FAST2SMS_REMINDER_TEMPLATE_ID", default="") or "").strip() or template_id
         variable_names = config("FAST2SMS_REMINDER_VARIABLES", default="") or variable_names
 
     if not api_key or (route == "dlt" and not (sender_id and template_id)):
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = "Fast2SMS is not configured (API key, sender id or template id missing)."
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
+        _mark_failed(log, "Fast2SMS is not configured (API key, sender id or template id missing).")
 
         raise NotificationError(
             "SMS isn't set up yet. Please contact support.",
@@ -743,13 +599,10 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
 
     # Fast2SMS only delivers to Indian numbers and wants the 10-digit
     # national number, no country code.
-    full_digits = normalize_phone_digits(invitation.guest.mobile_number)
-    country_code = default_country_code()
+    number = fast2sms.indian_national_number(digits=normalize_phone_digits(invitation.guest.mobile_number))
 
-    if not (full_digits.startswith(country_code) and len(full_digits) == len(country_code) + 10):
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = "Fast2SMS can only send to Indian numbers."
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
+    if number is None:
+        _mark_failed(log, "Fast2SMS can only send to Indian numbers.")
 
         raise NotificationError(
             "This guest's number is not an Indian mobile number, so it can't be reached by SMS. "
@@ -757,61 +610,35 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
             code="sms_international_unsupported",
         )
 
-    number = full_digits[len(country_code):]
-
     if route == "dlt":
         values = {
             "name": dlt_alphanumeric(guest.name, fallback="Guest"),
             "event": dlt_alphanumeric(event.name, fallback="our event"),
             "date": event.event_date.strftime("%d %b %Y"),
-            "time": format_event_time(event),
+            "time": dlt_time(event.event_time, getattr(event, "event_end_time", None)),
             "venue": dlt_alphanumeric(event.venue_name or ""),
             "link": response_link,
         }
         order = [v.strip() for v in variable_names.split(",") if v.strip()]
 
-        payload = {
-            "route": "dlt",
-            "sender_id": sender_id,
-            "message": template_id,
-            "variables_values": join_variable_values(values.get(k, "") for k in order),
-            "flash": 0,
-            "numbers": number,
-        }
+        payload = fast2sms.dlt_payload(
+            sender_id=sender_id,
+            message_id=template_id,
+            values=join_variable_values(values.get(k, "") for k in order),
+            number=number,
+        )
     else:
         payload = {
             "route": "q",
             "message": build_sms_text(invitation, response_link, is_reminder),
-            "flash": 0,
             "numbers": number,
         }
 
-    try:
-        response = requests.post(
-            "https://www.fast2sms.com/dev/bulkV2",
-            json=payload,
-            headers={"authorization": api_key, "Content-Type": "application/json"},
-            timeout=20,
-        )
-
-        try:
-            data = response.json()
-        except ValueError:
-            data = {"message": response.text[:200]}
-
-        ok = bool(data.get("return")) and response.status_code == 200
-
-    except Exception as exc:
-        logger.exception("Fast2SMS request failed")
-        data, ok = {"message": f"could not reach Fast2SMS ({exc.__class__.__name__})"}, False
-        response = None
+    ok, data, http_status = fast2sms.post_bulk_v2(api_key, payload)
 
     if not ok:
-        shown, reason = _fast2sms_failure(data, response.status_code if response is not None else 0)
-
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = reason
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
+        shown, reason = _fast2sms_failure(data, http_status)
+        _mark_failed(log, reason)
 
         raise NotificationError(shown, code="sms_send_failed")
 
@@ -822,8 +649,7 @@ def _send_via_fast2sms(invitation, log, guest, is_reminder: bool = False) -> Not
 
 
 def _send_via_sms(invitation, message: str, organizer=None, is_reminder: bool = False) -> NotificationLog:
-    """Send the invitation by SMS. Provider is chosen with SMS_PROVIDER:
-    "fast2sms" (default, India) or "twilio"."""
+    """Send the invitation by SMS through Fast2SMS (India, DLT route)."""
 
     guest = invitation.guest
 
@@ -834,163 +660,13 @@ def _send_via_sms(invitation, message: str, organizer=None, is_reminder: bool = 
         status=NotificationLog.Status.LINK_GENERATED,
     )
 
-    if config("SMS_PROVIDER", default="fast2sms").strip().lower() != "twilio":
-        return _send_via_fast2sms(invitation, log, guest, is_reminder)
-
-    account_sid = config("TWILIO_ACCOUNT_SID", default="")
-    auth_token = config("TWILIO_AUTH_TOKEN", default="")
-    from_number = config("TWILIO_SMS_FROM_NUMBER", default=config("TWILIO_FROM_NUMBER", default=""))
-
-    if not (account_sid and auth_token and from_number):
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = "Twilio SMS is not configured (SID, token or from number missing)."
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
-
-        raise NotificationError(
-            "SMS isn't set up yet. Please contact support.",
-            code="sms_not_configured",
-        )
-
-    try:
-        client = _twilio_client(account_sid, auth_token)
-
-        client.messages.create(
-            to=_format_e164(guest.mobile_number),
-            from_=from_number,
-            body=message,
-        )
-
-    except Exception as exc:
-        shown, reason = _twilio_failure(exc, "SMS")
-
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = reason
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
-
-        raise NotificationError(shown, code="sms_send_failed")
-
-    log.status = NotificationLog.Status.SENT
-    log.save(update_fields=["status", "updated_at"])
-
-    return log
-
-
-def _plivo_failure(exc: Exception, what: str) -> tuple[str, str]:
-    """Turn a Plivo exception into (message for the organizer, text for the
-    log row). Also logs the full error for the server logs."""
-
-    name = exc.__class__.__name__
-    raw = str(exc).strip() or name
-
-    logger.error("Plivo %s failed: %s: %s", what, name, raw)
-
-    lowered = raw.lower()
-
-    if name == "AuthenticationError" or "authentication" in lowered:
-        hint = "Plivo rejected the login (Auth ID / Auth Token are wrong)."
-    elif "credit" in lowered or "balance" in lowered:
-        hint = "The Plivo account has no credit. Please add credit."
-    elif "caller id" in lowered or "source number" in lowered or "from number" in lowered:
-        hint = "The caller number is not allowed on this Plivo account."
-    elif name == "ValidationError":
-        hint = "That mobile number or call setting is not valid."
-    elif "timed out" in lowered or "timeout" in lowered or "connection" in lowered:
-        hint = "Could not reach Plivo. Please try again."
-    else:
-        hint = raw[:140]
-
-    return f"{what} failed: {hint}", f"{name}: {raw}"[:255]
-
-
-def _plivo_call_id(response) -> str:
-    """The id Plivo returns for a placed call (request_uuid), or ""."""
-
-    value = getattr(response, "request_uuid", None)
-
-    if value is None and isinstance(response, dict):
-        value = response.get("request_uuid")
-
-    if isinstance(value, (list, tuple)):
-        value = value[0] if value else ""
-
-    return str(value or "")
-
-
-def _send_via_voice_call(invitation, message: str, organizer=None, is_reminder: bool = False) -> NotificationLog:
-    """Place an outbound call via Plivo that reads the invitation aloud
-    (see notifications/views.py's VoiceAnswerView for the script).
-
-    Plivo fetches the script from our answer URL when the guest picks up,
-    and reports the final outcome to our hangup (status) URL."""
-
-    guest = invitation.guest
-
-    log = NotificationLog.objects.create(
-        invitation=invitation,
-        guest=guest,
-        channel=NotificationLog.Channel.VOICE_CALL,
-        status=NotificationLog.Status.CALLING,
-    )
-
-    auth_id = config("PLIVO_AUTH_ID", default="")
-    auth_token = config("PLIVO_AUTH_TOKEN", default="")
-    from_number = re.sub(r"\D", "", config("PLIVO_FROM_NUMBER", default=""))
-    public_backend_url = config("PUBLIC_BACKEND_URL", default="").rstrip("/")
-
-    if not (auth_id and auth_token and from_number and public_backend_url):
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = (
-            "Voice calling is not configured (Plivo Auth ID / Auth Token / caller "
-            "number or PUBLIC_BACKEND_URL missing)."
-        )
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
-
-        raise NotificationError(
-            "Voice calling isn't configured yet. Please contact support.",
-            code="voice_not_configured",
-        )
-
-    # Plivo wants plain digits with the country code and no "+".
-    to_number = normalize_phone_digits(guest.mobile_number)
-
-    answer_url = f"{public_backend_url}/api/notifications/voice/answer/{log.pk}/"
-    hangup_url = f"{public_backend_url}/api/notifications/voice/status/{log.pk}/"
-
-    try:
-        import plivo
-
-        client = plivo.RestClient(auth_id, auth_token, timeout=15)
-
-        response = client.calls.create(
-            from_=from_number,
-            to_=to_number,
-            answer_url=answer_url,
-            answer_method="POST",
-            hangup_url=hangup_url,
-            hangup_method="POST",
-            ring_timeout=config("PLIVO_RING_TIMEOUT", default=45, cast=int),
-        )
-
-    except Exception as exc:
-        shown, reason = _plivo_failure(exc, "Call")
-
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = reason
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
-
-        raise NotificationError(shown, code="voice_call_failed")
-
-    log.call_sid = _plivo_call_id(response)[:64]
-    log.save(update_fields=["call_sid", "updated_at"])
-
-    return log
+    return _send_via_fast2sms(invitation, log, guest, is_reminder)
 
 
 CHANNEL_HANDLERS = {
     "WHATSAPP": _send_via_whatsapp_one_click,
     "EMAIL": _send_via_email,
     "SMS": _send_via_sms,
-    "VOICE_CALL": _send_via_voice_call,
 }
 
 # ---------------------------------------------------------------------
@@ -1157,6 +833,45 @@ def _record_send(
     )
 
 
+def _check_event_and_guest(event, guest) -> None:
+    """Refusals that apply to every send, whatever the channel or template."""
+
+    if event.status in (event.Status.CANCELLED, event.Status.COMPLETED):
+        raise NotificationError(
+            f"This event is {event.get_status_display().lower()}, so invitations can't be sent. "
+            "Re-open the event first.",
+            code="event_not_active",
+        )
+
+    if event.event_date < timezone.localdate():
+        raise NotificationError(
+            "This event's date has passed, so invitations and reminders can't be sent.",
+            code="event_date_passed",
+        )
+
+    # The guest asked not to be contacted again (read fresh: they may have
+    # opted out after this guest row was loaded, e.g. during a bulk run).
+    if Guest.objects.filter(pk=guest.pk, contact_opt_out_at__isnull=False).exists():
+        raise NotificationError(GUEST_OPTED_OUT_MESSAGE, code="guest_opted_out")
+
+
+def _check_channel(guest, channel: str) -> None:
+    if channel == NotificationLog.Channel.VOICE_CALL:
+        raise voice_unavailable_error()
+
+    if channel not in CHANNEL_HANDLERS:
+        raise NotificationError(
+            "Channel must be one of: WHATSAPP, EMAIL, SMS.",
+            code="invalid_channel",
+        )
+
+    if channel == NotificationLog.Channel.EMAIL and not guest.email:
+        raise NotificationError(
+            "This guest has no email address on file.",
+            code="missing_email",
+        )
+
+
 def send_active_template_to_guest(
     event,
     guest,
@@ -1175,32 +890,39 @@ def send_active_template_to_guest(
     the provider is called, and given back if the send fails, so parallel
     sends can never overspend. Organizer plan/topup quota is checked first,
     then the platform-wide channel pool, so a failure message always says
-    which of the two ran out. A voice call counts once it is placed, even
-    if the guest does not answer (the provider charges for the attempt).
+    which of the two ran out. Voice calls are not available (see
+    voice_unavailable_error) and are refused before any quota is touched.
     """
 
-    if event.status in (event.Status.CANCELLED, event.Status.COMPLETED):
-        raise NotificationError(
-            f"This event is {event.get_status_display().lower()}, so invitations can't be sent. "
-            "Re-open the event first.",
-            code="event_not_active",
-        )
+    _check_event_and_guest(event, guest)
+
+    if channel == NotificationLog.Channel.VOICE_CALL:
+        raise voice_unavailable_error()
 
     active = ensure_sendable_active_template(event, organizer)
 
     channel = channel or active.template.channel
+    _check_channel(guest, channel)
 
-    if channel not in CHANNEL_HANDLERS:
-        raise NotificationError(
-            "Channel must be one of: WHATSAPP, EMAIL, SMS, VOICE_CALL.",
-            code="invalid_channel",
-        )
+    return _locked_send(
+        event, guest, organizer, active.template, channel, is_reminder,
+        build_invitation=lambda: _get_or_create_invitation_for_active(active, guest),
+    )
 
-    if channel == NotificationLog.Channel.EMAIL and not guest.email:
-        raise NotificationError(
-            "This guest has no email address on file.",
-            code="missing_email",
-        )
+
+def _locked_send(event, guest, organizer, template, channel: str, is_reminder: bool, build_invitation) -> NotificationLog:
+    # One send per guest + channel at a time (double-taps, two tabs, a
+    # reminder run overlapping a manual send). See notifications/send_lock.py.
+    with guest_channel_lock(guest.pk, channel, NotificationError):
+        if recently_sent(guest.pk, channel):
+            raise NotificationError(RECENTLY_SENT_MESSAGE, code="recently_sent")
+
+        return _reserve_and_send(event, guest, organizer, template, channel, is_reminder, build_invitation)
+
+
+def _reserve_and_send(event, guest, organizer, template, channel: str, is_reminder: bool, build_invitation) -> NotificationLog:
+    """Reserve quota, build the invitation, call the provider, record the
+    outcome. Only called with the guest + channel send lock held."""
 
     try:
         reservation = reserve_send_quota(organizer, channel)
@@ -1209,15 +931,17 @@ def send_active_template_to_guest(
         raise InvitationError(error.message, code=error.code)
 
     try:
-        invitation = _get_or_create_invitation_for_active(active, guest)
+        invitation = build_invitation()
         message = _build_message_for_channel(invitation, channel, is_reminder)
         log = CHANNEL_HANDLERS[channel](invitation, message, organizer, is_reminder=is_reminder)
 
-    except NotificationError as error:
+    except (NotificationError, InvitationError) as error:
+        # A provider refusal, or the card could not be rendered (F22): give
+        # the quota back and leave a FAILED audit row so reports show it.
         release_send_quota(reservation)
 
         _record_send(
-            event, guest, organizer, active.template, channel,
+            event, guest, organizer, template, channel,
             succeeded=False, is_reminder=is_reminder, failure_reason=error.message,
         )
 
@@ -1234,7 +958,7 @@ def send_active_template_to_guest(
         raise
 
     _record_send(
-        event, guest, organizer, active.template, channel,
+        event, guest, organizer, template, channel,
         succeeded=True, is_reminder=is_reminder,
     )
 
@@ -1254,39 +978,6 @@ def mark_whatsapp_as_sent(log: NotificationLog) -> NotificationLog:
     guest = log.guest
     guest.invitation_status = guest.InvitationStatus.SENT
     guest.save(update_fields=["invitation_status", "updated_at"])
-
-    return log
-
-
-def apply_voice_call_status_callback(log: NotificationLog, call_status: str) -> NotificationLog:
-    """Update a voice call's log based on Plivo's hangup (status) callback.
-
-    Only a call that is still CALLING can change: a repeated or late
-    callback never overwrites a result that is already recorded.
-    """
-
-    if log.status != NotificationLog.Status.CALLING:
-        return log
-
-    guest = log.guest
-
-    if call_status == "completed":
-        log.status = NotificationLog.Status.SENT
-        log.save(update_fields=["status", "updated_at"])
-
-        guest.invitation_status = guest.InvitationStatus.SENT
-        guest.save(update_fields=["invitation_status", "updated_at"])
-
-    elif call_status in (
-        "no-answer", "busy", "failed", "canceled", "cancel", "timeout", "rejected",
-    ):
-        log.status = NotificationLog.Status.FAILED
-        log.failure_reason = f"Call ended: {call_status}"
-        log.save(update_fields=["status", "failure_reason", "updated_at"])
-
-        if guest.invitation_status == guest.InvitationStatus.NOT_SENT:
-            guest.invitation_status = guest.InvitationStatus.FAILED
-            guest.save(update_fields=["invitation_status", "updated_at"])
 
     return log
 
@@ -1327,7 +1018,7 @@ def retry_notification(log: NotificationLog, organizer) -> NotificationLog:
 
 
 # ---------------------------------------------------------------------
-# Bulk sending (Email / SMS / Voice Call)
+# Bulk sending (Email / SMS)
 # ---------------------------------------------------------------------
 
 def _resolve_bulk_queryset(
@@ -1401,6 +1092,9 @@ def send_bulk_invitations(
             code="bulk_not_supported",
         )
 
+    if channel == NotificationLog.Channel.VOICE_CALL:
+        raise voice_unavailable_error()
+
     ensure_sendable_active_template(event, organizer)
 
     queryset = _resolve_bulk_queryset(
@@ -1443,10 +1137,15 @@ def send_bulk_invitations(
                 stopped_reason = error.message
                 break
 
-            if error.code == "missing_email":
+            if error.code in BULK_SKIP_MESSAGES:
                 skipped += 1
                 results.append(
-                    {"guest_id": guest.id, "guest_name": guest.name, "outcome": "skipped", "message": "No email address."}
+                    {
+                        "guest_id": guest.id,
+                        "guest_name": guest.name,
+                        "outcome": "skipped",
+                        "message": BULK_SKIP_MESSAGES[error.code],
+                    }
                 )
             else:
                 failed += 1
@@ -1484,14 +1183,46 @@ def send_bulk_invitations(
 # Reminders
 # ---------------------------------------------------------------------
 
+def _invitation_already_sent_to(event, guest) -> Invitation | None:
+    """The Invitation this guest was last successfully sent (its text, card
+    and response token), or None.
+
+    Uses the template of the latest successful original send; when that
+    template is gone (SET_NULL), the guest's most recently updated
+    invitation for this event."""
+
+    original = (
+        InvitationSend.objects.filter(
+            event=event, guest=guest, status=InvitationSend.Status.SENT, is_reminder=False,
+        )
+        .order_by("-sent_at", "-created_at")
+        .first()
+    )
+
+    invitations = Invitation.objects.filter(event=event, guest=guest).select_related("template", "event", "guest")
+
+    if original is not None and original.template_id is not None:
+        found = invitations.filter(template_id=original.template_id).first()
+
+        if found is not None:
+            return found
+
+    return invitations.order_by("-updated_at").first()
+
+
 def send_reminder_to_guest(event, guest, organizer, channel: str | None = None) -> NotificationLog:
-    """Send a reminder using the organizer's active filled template.
+    """Send a reminder to a guest who has not answered yet.
 
     By default the reminder goes out over the SAME channel the guest's
     invitation last went out on (not necessarily the template's own
     channel any more, since the organizer picks the channel at send time).
-    The InvitationSend audit row (is_reminder=True) is written by
-    send_active_template_to_guest itself.
+
+    What is sent (audit F5): when the organizer's active template is for
+    THIS event, it is used as before (so a refilled template is picked up).
+    Otherwise - the organizer has moved on to another event - the guest's
+    existing invitation is sent again (same text, card and response link),
+    so reminders for earlier events keep working. The InvitationSend audit
+    row (is_reminder=True) is written by the send path itself.
     """
 
     if guest.response_status != guest.ResponseStatus.PENDING:
@@ -1509,10 +1240,70 @@ def send_reminder_to_guest(event, guest, organizer, channel: str | None = None) 
             code="no_previous_invitation",
         )
 
-    return send_active_template_to_guest(
-        event=event,
-        guest=guest,
-        organizer=organizer,
-        channel=channel,
-        is_reminder=True,
+    active = get_active_filled_template(organizer)
+
+    if active is not None and active.event_id == event.id:
+        return send_active_template_to_guest(
+            event=event,
+            guest=guest,
+            organizer=organizer,
+            channel=channel,
+            is_reminder=True,
+        )
+
+    _check_event_and_guest(event, guest)
+    _check_channel(guest, channel)
+
+    invitation = _invitation_already_sent_to(event, guest)
+
+    if invitation is None:
+        raise NotificationError(
+            "This guest hasn't been sent an invitation yet - send the invitation first.",
+            code="no_previous_invitation",
+        )
+
+    return _locked_send(
+        event, guest, organizer, invitation.template, channel, True,
+        build_invitation=lambda: invitation,
     )
+
+# ---------------------------------------------------------------------
+# Old voice calls
+# ---------------------------------------------------------------------
+
+STALE_CALL_REASON = "No call result was received from the voice provider."
+
+
+def close_stale_voice_calls(older_than_minutes: int = 120, dry_run: bool = False) -> int:
+    """Turn old voice-call logs still marked CALLING into FAILED.
+
+    Voice calls are switched off and there is no provider callback any more,
+    so a CALLING row can never finish on its own; left alone it would count
+    as "already sent" for bulk skip and as the guest's last channel. A guest
+    still NOT_SENT becomes FAILED, as for any other failed send. Returns how
+    many logs were (or, with dry_run, would be) closed. Idempotent.
+    """
+
+    cutoff = timezone.now() - timedelta(minutes=older_than_minutes)
+    stale = NotificationLog.objects.filter(
+        channel=NotificationLog.Channel.VOICE_CALL,
+        status=NotificationLog.Status.CALLING,
+        created_at__lt=cutoff,
+    )
+
+    if dry_run:
+        return stale.count()
+
+    guest_ids = list(stale.values_list("guest_id", flat=True))
+    closed = stale.update(
+        status=NotificationLog.Status.FAILED,
+        failure_reason=STALE_CALL_REASON,
+        updated_at=timezone.now(),
+    )
+
+    Guest.objects.filter(
+        pk__in=guest_ids,
+        invitation_status=Guest.InvitationStatus.NOT_SENT,
+    ).update(invitation_status=Guest.InvitationStatus.FAILED, updated_at=timezone.now())
+
+    return closed

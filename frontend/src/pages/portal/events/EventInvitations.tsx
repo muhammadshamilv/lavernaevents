@@ -42,9 +42,8 @@ const LOG_STATUS_BADGE_CLASS: Record<NotificationStatus, string> = {
   LINK_GENERATED: "badge-gold",
   SENT: "badge-success",
   FAILED: "bg-rose-100 text-rose-700",
-  // Phase 21: a voice call in flight - Plivo has accepted the request
-  // and is dialing, outcome not yet known (see
-  // notifications/services.py's apply_voice_call_status_callback).
+  // Old voice calls only (voice is switched off): placed, outcome never
+  // received. `manage.py close_stale_voice_calls` turns them into FAILED.
   CALLING: "bg-sky-100 text-sky-700",
 };
 
@@ -337,9 +336,8 @@ function NotificationLogsTab({ eventId }: { eventId: number }) {
       );
     }
 
-    // Phase 21: a CALLING row is mid-flight (Plivo is dialing) - nothing
-    // for the organizer to do but wait for the status callback to land,
-    // so no retry/action button shows until it resolves to SENT or FAILED.
+    // An old voice call still marked CALLING (voice is switched off): no
+    // action until close_stale_voice_calls marks it FAILED.
     if (log.status === "CALLING") {
       return <span className="text-xs text-slate-400">Waiting for call outcome...</span>;
     }

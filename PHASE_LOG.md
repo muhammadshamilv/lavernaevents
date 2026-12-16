@@ -23,7 +23,31 @@ Not verified: anything against Razorpay itself (test keys), Postgres row locking
 **Unverified: `capture_options` on create-order** (`payment.capture=automatic`, `automatic_expiry_period=12`, `manual_expiry_period=7200`, `refund_speed=normal`, from Razorpay's capture-settings docs). If Razorpay rejects them in test mode, remove `"payment": CAPTURE_SETTINGS` from `_create_gateway_order` in `backend/payments/services.py` (one line) and turn on auto-capture in the Razorpay Dashboard (Account & Settings → Payment capture).
 
 ## Phase 3: Messaging (OTP DLT, Fast2SMS voice, remove Plivo/Twilio, reminders, idempotency)
-**Status:** not started
+**Status:** code complete on `phase-3-messaging` (2026-12-16), backend and frontend, branched from `phase-2-razorpay` (stacked: Phases 1 and 2 must merge/deploy first or together); not pushed, merged or deployed.
+
+Decided 2026-12-16: voice **V1** (switched off; Fast2SMS has no text-to-speech, only one pre-approved recording for every number, and no voice OTP); F5 **option A** now; `flash` dropped; RSVP closes 1 day after the event.
+
+Done (backend): OTP SMS only on the DLT route (`FAST2SMS_OTP_TEMPLATE_ID`, code as the only variable; `q`/`otp` routes, `FAST2SMS_OTP_ROUTE`, `SMS_PROVIDER` removed; startup guard only when `sms` is in `OTP_DELIVERY` and DEBUG is off); shared helper `notifications/fast2sms.py`; invitation SMS `q` route only with DEBUG; voice refused with `voice_unavailable` (quota/pool data kept); Plivo and Twilio removed everywhere (code, webhooks/URLs, settings, env names, packages, docs); `manage.py close_stale_voice_calls`; per-guest+channel send lock (`cache.add`, 90 s) plus a 60 s database "recently sent" check on single, bulk, retry and reminders; throttles for retry (`send`) and preview/PDF (`render`, `THROTTLE_RENDER`); F22 render failure recorded; F-06 RSVP window (`RSVP_CLOSE_DAYS_AFTER_EVENT`) and no sends after the event date; F-07 explicit empty reason clears; guest opt-out (`Guest.contact_opt_out_at`, `POST /api/respond/<token>/opt-out/`, all sends skip); reminder task: provider call outside the transaction (F2), per-guest error isolation (F3), F5-A (resend the existing invitation), past events / opt-outs / voice skipped (F6), index `inv_sends_reminder_idx` (F9), atomic upserts (F14); F12 ids-only email log; F16 inbox order; F17 `dlt_time`.
+
+Done (frontend): Voice Call shown but disabled ("Voice call invitations are not available") in the Guests channel picker and the template upload dialog, and mentioned in the reminder schedule note (which now names the right channel); RSVP page: small "Don't contact me again" link with Undo, a "this event has already taken place" closed state, and "Decline without a reason" sends an explicit empty reason; guest cards show "Opted out of contact" (not selectable, no WhatsApp send, no Remind); bulk results highlight "Asked not to be contacted." with a count; Privacy page names Brevo and Fast2SMS only; types for `contact_opt_out_at`, `contact_opted_out` and the opt-out call.
+
+Migrations: `guests.0007_guest_contact_opt_out` (add nullable field), `invitations.0008_invitation_send_reminder_index` (add index, not CONCURRENTLY: brief lock on `invitation_sends`), `notifications.0006_provider_help_text`, `memberships.0009_provider_help_text` (help text only).
+
+Checks: 488 backend tests OK (was 386), `check` clean, no migration drift; `tsc -b --noEmit` OK, lint 0 errors / 2 existing warnings, `vite build` OK (scratch dir). No frontend tests exist; the UI was not clicked through in a browser.
+
+Not verified: anything against Fast2SMS itself. **The Fast2SMS DLT payload (POST JSON without `flash`, `message` = DLT Manager Message ID) is unverified against the live API; the user will test one real SMS.** The send lock holds across workers only with `REDIS_URL`; without Redis the 60 s database check is the cross-worker backstop (two requests in the same instant can both pass it). Row locking on Postgres not exercised (SQLite tests).
+
+Deploy order: backend and frontend together, or backend first (the backend works with the old frontend: voice gives a clear error; the new frontend needs the opt-out endpoint and fields). After deploy: run `python manage.py close_stale_voice_calls` once (idempotent; `--dry-run` first). Delete env names `FAST2SMS_OTP_ROUTE`, `SMS_PROVIDER`, `PLIVO_*`, `TWILIO_*`, `VOICE_CALL_*` on Render.
+
+**For Phase 4 (recorded on request):**
+- **MUST-DO before launch: F5 option B**: one active template per event (ActiveFilledTemplate OneToOne(organizer) → ForeignKey + unique (organizer, event), additive migration; ~6 call sites; Templates and Guests pages pass the event). Until then a manual send for a second event still needs reselecting the template (reminders are covered by option A).
+- Remove voice-call claims from the marketing pages, FAQ and Pricing; decide how plan voice limits are shown (data kept, channel off).
+- (Done in Phase 3: voice option disabled in the send UI; Plivo removed from the Privacy page. Still Phase 4: the rest of the Privacy page, and voice wording on Billing/Dashboard/report/admin pool screens.)
+
+Noticed during Phase 3, not fixed:
+- Old voice `InvitationSend` rows were written as SENT at call placement; history is left as is (reports may over-count past voice sends).
+- `_send_otp_console` prints mobile and email, but only in console mode, which is ignored when DEBUG is off.
+- Reminder schedule endpoints and template upload/fill still have no API tests (W2 list); `EventInvitationListView` N+1 (F18), PDF Malayalam font (F19), F20/F21 untouched.
 
 ## Phase 4: Frontend, content and legal
 **Status:** not started

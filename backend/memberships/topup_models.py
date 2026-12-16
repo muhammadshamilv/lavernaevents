@@ -141,8 +141,8 @@ class PlatformChannelPool(TimeStampedModel):
     """Phase 26: the admin's platform-wide send capacity per channel.
 
     Models the real-world constraint behind every automated channel: the
-    admin buys bulk capacity from a provider (Twilio SMS credits, Twilio
-    Voice minutes, an email-sending allotment) and tops it up here. EVERY
+    admin buys bulk capacity from a provider (Fast2SMS SMS credit, an
+    email-sending allotment) and tops it up here. EVERY
     send - regardless of which organizer, which plan, or whether it came
     from a topup - draws from this same shared pool for its channel. When
     a channel's pool hits zero, sends on that channel hard-block
@@ -221,7 +221,7 @@ class PlatformPoolTopup(TimeStampedModel):
     note = models.CharField(
         max_length=255,
         blank=True,
-        help_text='Optional admin note, e.g. "Twilio SMS credit purchase - invoice #1234".',
+        help_text='Optional admin note, e.g. "Fast2SMS credit purchase - invoice #1234".',
     )
 
     topped_up_by = models.ForeignKey(

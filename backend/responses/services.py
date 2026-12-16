@@ -1,3 +1,6 @@
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from guests.models import Guest
@@ -47,11 +50,21 @@ def get_invitation_by_token(response_token: str) -> Invitation:
     return invitation
 
 
+def responses_close_on(event):
+    """The first local date on which answers are no longer accepted."""
+
+    return event.event_date + timedelta(days=settings.RSVP_CLOSE_DAYS_AFTER_EVENT + 1)
+
+
 def responses_open(event) -> bool:
     """Guests can answer (and change their answer) until the organizer
-    cancels the event or marks it completed."""
+    cancels the event or marks it completed, and at the latest until the end
+    of RSVP_CLOSE_DAYS_AFTER_EVENT days after the event date (audit F-06)."""
 
-    return event.status not in (event.Status.CANCELLED, event.Status.COMPLETED)
+    if event.status in (event.Status.CANCELLED, event.Status.COMPLETED):
+        return False
+
+    return timezone.localdate() < responses_close_on(event)
 
 
 VALID_RESPONSES = {
@@ -91,7 +104,27 @@ def _sync_decline_notification(event, guest, reason: str) -> None:
         ).delete()
 
 
-def submit_guest_response(response_token: str, response_value: str, reason: str = "") -> Guest:
+def set_contact_opt_out(response_token: str, opt_out: bool) -> Guest:
+    """The guest says "don't contact me again" (or takes it back) from their
+    invitation page. Works whatever the event's state: it only stops future
+    messages. Setting it again keeps the first time it was set."""
+
+    invitation = get_invitation_by_token(response_token)
+
+    with transaction.atomic():
+        guest = Guest.objects.select_for_update().get(pk=invitation.guest_id)
+
+        if opt_out and guest.contact_opt_out_at is None:
+            guest.contact_opt_out_at = timezone.now()
+            guest.save(update_fields=["contact_opt_out_at", "updated_at"])
+        elif not opt_out and guest.contact_opt_out_at is not None:
+            guest.contact_opt_out_at = None
+            guest.save(update_fields=["contact_opt_out_at", "updated_at"])
+
+    return guest
+
+
+def submit_guest_response(response_token: str, response_value: str, reason: str | None = None) -> Guest:
     """Record a guest's Accept/Reject/Maybe response using their invitation token.
 
     A guest may change their answer while the event is still open (people
@@ -101,7 +134,8 @@ def submit_guest_response(response_token: str, response_value: str, reason: str 
 
     ``reason`` is an optional note, kept only when the answer is REJECTED:
     it is stored on the guest and sent to the organizer's Notifications.
-    Any other answer clears it.
+    Any other answer clears it. For REJECTED: no reason at all (None) keeps
+    the reason already given; an explicit empty reason clears it (F-07).
 
     The guest row is locked for the update so two quick taps (or two
     devices) cannot interleave, and the same answer sent twice does not
@@ -123,16 +157,22 @@ def submit_guest_response(response_token: str, response_value: str, reason: str 
         )
 
     new_status = VALID_RESPONSES[response_value]
-    new_reason = clean_reason(reason) if new_status == Guest.ResponseStatus.REJECTED else ""
 
     with transaction.atomic():
         guest = Guest.objects.select_for_update().get(pk=invitation.guest_id)
 
         status_changed = guest.response_status != new_status
 
-        # Nothing new: same answer and no different reason. (Sending
-        # "decline" again without a reason keeps the reason already given.)
-        if not status_changed and (not new_reason or new_reason == guest.decline_reason):
+        if new_status != Guest.ResponseStatus.REJECTED:
+            new_reason = ""
+        elif reason is None:
+            # Declining again without sending a reason keeps the one given.
+            new_reason = "" if status_changed else guest.decline_reason
+        else:
+            new_reason = clean_reason(reason)
+
+        # Nothing new: same answer and the same reason.
+        if not status_changed and new_reason == guest.decline_reason:
             return guest
 
         update_fields = ["decline_reason", "updated_at"]

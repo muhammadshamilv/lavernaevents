@@ -24,7 +24,6 @@ With `DJANGO_DEBUG` off the backend refuses to start without:
 | Email | `BREVO_API_KEY`, `DEFAULT_FROM_EMAIL` |
 | Background jobs | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` |
 | Payments | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `PAYMENTS_ENABLED`, `THROTTLE_PAYMENT_CREATE`, `THROTTLE_PAYMENT_STATUS` |
-| Voice (replaced in Phase 3) | `PLIVO_*` |
 
 The build step (`collectstatic`) imports the settings, so these must be
 available at build time too.

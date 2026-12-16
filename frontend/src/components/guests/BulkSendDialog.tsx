@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, CheckCircle2, Send } from "lucide-react";
+import { AlertTriangle, BellOff, CheckCircle2, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/card";
 import { Modal } from "@/components/ui/modal";
@@ -8,6 +8,9 @@ import { useBulkSendInvitations } from "@/queries/useNotificationQueries";
 import { CHANNEL_META } from "@/lib/channels";
 import { cn } from "@/lib/utils";
 import type { BulkSendSelection, NotificationChannel } from "@/types/notification.types";
+
+/** The backend's skip message for a guest who asked not to be contacted. */
+const OPTED_OUT_SKIP_MESSAGE = "Asked not to be contacted.";
 
 interface BulkSendDialogProps {
   eventId: number;
@@ -73,6 +76,9 @@ export default function BulkSendDialog({
       ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
       : 0;
 
+  const optedOutCount =
+    progress?.issues.filter((item) => item.message === OPTED_OUT_SKIP_MESSAGE).length ?? 0;
+
   const handleModalClose = phase === "done" ? handleDone : handleClose;
   const description =
     phase === "confirm"
@@ -103,11 +109,6 @@ export default function BulkSendDialog({
             {channel === "EMAIL" && (
               <p className="mt-2 text-xs text-slate-500">
                 Guests without an email address are skipped.
-              </p>
-            )}
-            {channel === "VOICE_CALL" && (
-              <p className="mt-2 text-xs text-slate-500">
-                Each call uses one voice call credit from your plan.
               </p>
             )}
           </div>
@@ -185,6 +186,17 @@ export default function BulkSendDialog({
             </div>
           )}
 
+          {optedOutCount > 0 && (
+            <div className="flex items-start gap-2 rounded-2xl bg-amber-50 p-3.5 text-sm text-amber-900">
+              <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p>
+                {optedOutCount === 1
+                  ? "1 guest asked not to be contacted and was skipped."
+                  : `${optedOutCount} guests asked not to be contacted and were skipped.`}
+              </p>
+            </div>
+          )}
+
           {progress.stopped && (
             <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 p-4">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
@@ -223,9 +235,14 @@ export default function BulkSendDialog({
                   <span
                     className={cn(
                       "text-right",
-                      item.outcome === "failed" ? "text-rose-600" : "text-slate-400"
+                      item.outcome === "failed"
+                        ? "text-rose-600"
+                        : item.message === OPTED_OUT_SKIP_MESSAGE
+                          ? "inline-flex items-center gap-1 font-medium text-amber-700"
+                          : "text-slate-400"
                     )}
                   >
+                    {item.message === OPTED_OUT_SKIP_MESSAGE && <BellOff className="h-3 w-3 shrink-0" />}
                     {item.message || (item.outcome === "failed" ? "Failed" : "Skipped")}
                   </span>
                 </div>

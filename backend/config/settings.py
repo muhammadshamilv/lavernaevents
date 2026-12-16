@@ -15,7 +15,12 @@ from pathlib import Path
 from decouple import Csv, config
 from django.core.exceptions import ImproperlyConfigured
 
-from config.startup_checks import check_payments_env, check_production_env
+from config.startup_checks import (
+    OTP_SMS_VARIABLES,
+    check_otp_sms_env,
+    check_payments_env,
+    check_production_env,
+)
 
 # --------------------------------------------------
 # Base Directory
@@ -368,6 +373,8 @@ REST_FRAMEWORK = {
         # Signed-in organiser actions that cost money or CPU (per user).
         "upload": config("THROTTLE_UPLOAD", default="30/min"),
         "send": config("THROTTLE_SEND", default="30/min"),
+        # Card preview and report PDF: rendered synchronously (CPU).
+        "render": config("THROTTLE_RENDER", default="20/min"),
         # Payments (per user): each call reaches Razorpay's API.
         "payment_create": config("THROTTLE_PAYMENT_CREATE", default="10/min"),
         "payment_status": config("THROTTLE_PAYMENT_STATUS", default="60/min"),
@@ -407,6 +414,16 @@ check_production_env(
 # The "console" OTP mode prints codes into the server log: development only.
 # Fixed at import time (the test runner flips DEBUG off later).
 OTP_CONSOLE_ALLOWED = DEBUG
+
+# OTP SMS goes out only on Fast2SMS's DLT route. With DEBUG off and "sms" in
+# OTP_DELIVERY, startup needs FAST2SMS_API_KEY, FAST2SMS_SENDER_ID and
+# FAST2SMS_OTP_TEMPLATE_ID (see config/startup_checks.py). Values are read
+# again at send time; nothing here keeps them.
+check_otp_sms_env(
+    debug=DEBUG,
+    otp_delivery=config("OTP_DELIVERY", default="console"),
+    values={name: config(name, default="") for name in OTP_SMS_VARIABLES},
+)
 
 # --------------------------------------------------
 # Cache (rate-limit counters live here)
@@ -544,8 +561,12 @@ FRONTEND_GUEST_RESPONSE_URL = config(
 
 DEFAULT_COUNTRY_CODE = config("DEFAULT_COUNTRY_CODE", default="91")
 
-# Public address of THIS backend (used in invitation image links and for
-# Plivo voice callbacks). On Render this is your https://<name>.onrender.com URL.
+# Guests can answer the RSVP until the end of this many days after the
+# event date (local time); invitations and reminders stop after the event date.
+RSVP_CLOSE_DAYS_AFTER_EVENT = config("RSVP_CLOSE_DAYS_AFTER_EVENT", default=1, cast=int)
+
+# Public address of THIS backend (used in invitation image links and the
+# WhatsApp share preview). On Render this is your https://<name>.onrender.com URL.
 PUBLIC_BACKEND_URL = config("PUBLIC_BACKEND_URL", default="")
 
 # Razorpay (UPI / cards / netbanking). Test or live mode follows the key id
@@ -567,17 +588,9 @@ check_payments_env(
     webhook_secret=RAZORPAY_WEBHOOK_SECRET,
 )
 
-# Voice calls go through Plivo.
-PLIVO_AUTH_ID = config("PLIVO_AUTH_ID", default="")
-PLIVO_AUTH_TOKEN = config("PLIVO_AUTH_TOKEN", default="")
-PLIVO_FROM_NUMBER = config("PLIVO_FROM_NUMBER", default="")
-
-# Twilio is no longer used for voice. These stay only for the optional
-# SMS_PROVIDER=twilio path and can be left empty.
-TWILIO_ACCOUNT_SID = config("TWILIO_ACCOUNT_SID", default="")
-TWILIO_AUTH_TOKEN = config("TWILIO_AUTH_TOKEN", default="")
-TWILIO_FROM_NUMBER = config("TWILIO_FROM_NUMBER", default="")
-TWILIO_SMS_FROM_NUMBER = config("TWILIO_SMS_FROM_NUMBER", default="")
+# SMS and OTP go through Fast2SMS only (DLT route; see notifications/fast2sms.py).
+# Voice call invitations are switched off (Fast2SMS cannot speak a custom
+# invitation), so there are no voice provider settings.
 
 # --------------------------------------------------
 # Celery

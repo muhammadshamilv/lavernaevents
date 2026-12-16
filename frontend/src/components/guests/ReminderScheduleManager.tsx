@@ -5,6 +5,7 @@ import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { VOICE_UNAVAILABLE_MESSAGE } from "@/lib/channels";
 import { toastStore } from "@/stores/toast.store";
 import {
   useCreateReminderScheduleMutation,
@@ -114,9 +115,9 @@ export default function ReminderScheduleManager({ eventId }: ReminderScheduleMan
       </div>
 
       <p className="mt-2 text-xs leading-relaxed text-slate-500">
-        Guests in a category get an automatic reminder (on the same channel as your active
-        template) a set number of hours after they're sent an invitation, if they haven't
-        responded yet.
+        Guests in a category get an automatic reminder (on the same channel their invitation
+        went out on) a set number of hours after they're sent an invitation, if they haven't
+        responded yet. {VOICE_UNAVAILABLE_MESSAGE}, so there are no voice call reminders.
       </p>
 
       {adding && (

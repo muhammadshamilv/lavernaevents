@@ -7,6 +7,7 @@ import { Modal, ModalActions } from "@/components/ui/modal";
 import { FormError } from "@/components/ui/card";
 import { useUploadCustomTemplateMutation } from "@/queries/useInvitationQueries";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { VOICE_UNAVAILABLE_MESSAGE } from "@/lib/channels";
 import { cn } from "@/lib/utils";
 import type { CustomFieldDefinitionInput, InvitationChannel } from "@/types/invitation.types";
 
@@ -68,10 +69,8 @@ export default function UploadTemplateDialog({ open, onClose }: UploadTemplateDi
     onClose();
   };
 
-  // Phase 21: Voice Call templates are read aloud via Plivo's
-  // text-to-speech, so body_text is just as required for them as it is
-  // for WhatsApp/SMS - there's no "image-only" voice call the way an
-  // Email template can rely purely on its background_image.
+  // Text channels need body_text; an Email template can rely purely on its
+  // background_image. (Voice Call templates can no longer be chosen.)
   const needsBodyText = channel === "WHATSAPP" || channel === "SMS" || channel === "VOICE_CALL";
   const needsEmailContent = channel === "EMAIL" && !backgroundImage && !bodyText;
 
@@ -171,18 +170,23 @@ export default function UploadTemplateDialog({ open, onClose }: UploadTemplateDi
         <p className="text-sm font-medium text-[var(--brand-navy)]">Channel</p>
         <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {CHANNELS.map((option) => {
-            const selected = option.value === channel;
+            const unavailable = option.value === "VOICE_CALL";
+            const selected = !unavailable && option.value === channel;
 
             return (
               <button
                 key={option.value}
                 type="button"
-                onClick={() => setChannel(option.value)}
+                onClick={() => !unavailable && setChannel(option.value)}
+                disabled={unavailable}
+                title={unavailable ? VOICE_UNAVAILABLE_MESSAGE : undefined}
                 className={cn(
-                  "flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-2 py-3 text-xs font-medium transition-all active:scale-[0.98]",
-                  selected
-                    ? "border-[var(--brand-pink)] bg-[var(--brand-pink)]/5 text-[var(--brand-pink)] shadow-sm shadow-[var(--brand-pink)]/10"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                  "flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-2 py-3 text-xs font-medium transition-all",
+                  unavailable
+                    ? "cursor-not-allowed border-dashed border-slate-200 bg-slate-50 text-slate-400"
+                    : selected
+                      ? "border-[var(--brand-pink)] bg-[var(--brand-pink)]/5 text-[var(--brand-pink)] shadow-sm shadow-[var(--brand-pink)]/10 active:scale-[0.98]"
+                      : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 active:scale-[0.98]"
                 )}
               >
                 <option.icon className="h-5 w-5" />
@@ -191,18 +195,8 @@ export default function UploadTemplateDialog({ open, onClose }: UploadTemplateDi
             );
           })}
         </div>
+        <p className="mt-2 text-[11px] text-slate-400">{VOICE_UNAVAILABLE_MESSAGE}.</p>
       </div>
-
-      {channel === "VOICE_CALL" && (
-        <div className="flex items-start gap-2.5 rounded-2xl bg-sky-50 p-3.5 ring-1 ring-sky-100">
-          <Phone className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
-          <p className="text-sm text-sky-800">
-            Message text below is read aloud to the guest during the call - keep it
-            conversational, and avoid including links or anything that needs to be
-            typed.
-          </p>
-        </div>
-      )}
 
       {channel === "EMAIL" && (
         <div className="space-y-1.5">

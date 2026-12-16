@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   AlarmClock,
   AlertTriangle,
+  BellOff,
   Clock,
   Mail,
   MailCheck,
@@ -128,7 +129,7 @@ function ChannelStatusTag({ guest, channel }: { guest: Guest; channel: Notificat
  * Sending flow: the organizer first picks a channel at the top.
  *  - WhatsApp: every card has a one-click Send/Resend button (no
  *    confirmation) - WhatsApp opens with the invitation ready.
- *  - Email / SMS / Voice Call: cards get tick boxes; the organizer ticks
+ *  - Email / SMS: cards get tick boxes; the organizer ticks
  *    guests (or uses Select all / a whole category), then confirms once
  *    and the invitations go out in bulk with live progress.
  */
@@ -214,7 +215,10 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
   // ---- selection (bulk channels) -------------------------------------
 
   const isSelectable = (guest: Guest) =>
-    isBulkChannel && readyToSend && (channel !== "EMAIL" || !!guest.email);
+    isBulkChannel &&
+    readyToSend &&
+    !guest.contact_opt_out_at &&
+    (channel !== "EMAIL" || !!guest.email);
 
   const selectableIds = guests.filter(isSelectable).map((guest) => guest.id);
   const allPageSelected =
@@ -358,7 +362,9 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
   // A reminder only makes sense once the guest has actually been sent an
   // invitation, and only while they haven't responded yet.
   const canRemind = (guest: Guest) =>
-    guest.invitation_status === "SENT" && guest.response_status === "PENDING";
+    guest.invitation_status === "SENT" &&
+    guest.response_status === "PENDING" &&
+    !guest.contact_opt_out_at;
 
   return (
     <div className="mobile-safe-bottom px-4 py-6 sm:px-6 lg:px-8 lg:py-10">
@@ -655,10 +661,23 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
                     {guest.name}
                   </p>
 
-                  {guest.category_name && (
-                    <span className="mt-1 inline-block w-fit max-w-full truncate rounded-full bg-[var(--brand-navy)]/[0.06] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--brand-navy)]/70">
-                      {guest.category_name}
-                    </span>
+                  {(guest.category_name || guest.contact_opt_out_at) && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {guest.category_name && (
+                        <span className="inline-block w-fit max-w-full truncate rounded-full bg-[var(--brand-navy)]/[0.06] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--brand-navy)]/70">
+                          {guest.category_name}
+                        </span>
+                      )}
+                      {guest.contact_opt_out_at && (
+                        <span
+                          className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-100"
+                          title="This guest asked not to be contacted again. Nothing will be sent to them."
+                        >
+                          <BellOff className="h-3 w-3" />
+                          Opted out of contact
+                        </span>
+                      )}
+                    </div>
                   )}
 
                   <div className="mt-1.5 space-y-1">
@@ -699,7 +718,7 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
                       variant={alreadySent ? "outline" : "primary"}
                       onClick={() => handleWhatsAppSend(guest)}
                       isLoading={sendingGuestId === guest.id}
-                      disabled={!readyToSend}
+                      disabled={!readyToSend || !!guest.contact_opt_out_at}
                     >
                       {sendingGuestId === guest.id ? null : <Send className="h-3.5 w-3.5" />}
                       {sendingGuestId === guest.id

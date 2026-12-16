@@ -23,8 +23,11 @@ export interface InvitationPublicDetails {
   /** The reason this guest gave for not coming ("" if none). */
   decline_reason?: string;
   already_responded: boolean;
-  /** False once the organizer cancelled or completed the event. */
+  /** False once the organizer cancelled or completed the event, or the
+   *  answer window closed (the day after the event date). */
   responses_open: boolean;
+  /** True when this guest asked not to be contacted again. */
+  contact_opted_out?: boolean;
   is_cancelled: boolean;
   /** .ics file for Apple / Outlook calendars. */
   calendar_url: string;
@@ -37,8 +40,13 @@ export const MAX_DECLINE_REASON_LENGTH = 300;
 
 export interface SubmitResponsePayload {
   response: "ACCEPTED" | "REJECTED" | "MAYBE";
-  /** Optional, only kept when the response is REJECTED. */
+  /** Optional, only kept when the response is REJECTED. Leave it out to
+   *  keep the reason already given; send "" to clear it. */
   reason?: string;
+}
+
+export interface ContactOptOutResult {
+  contact_opted_out: boolean;
 }
 
 export interface SubmitResponseResult {

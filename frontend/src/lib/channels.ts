@@ -5,10 +5,14 @@ export interface ChannelMeta {
   key: NotificationChannel;
   label: string;
   icon: LucideIcon;
-  /** Email / SMS / Voice Call send in bulk; WhatsApp goes one guest at a time. */
+  /** Email / SMS send in bulk; WhatsApp goes one guest at a time. */
   bulk: boolean;
+  /** False for a channel that is shown but cannot be used (voice calls). */
+  available: boolean;
   description: string;
 }
+
+export const VOICE_UNAVAILABLE_MESSAGE = "Voice call invitations are not available";
 
 export const CHANNELS: ChannelMeta[] = [
   {
@@ -16,6 +20,7 @@ export const CHANNELS: ChannelMeta[] = [
     label: "WhatsApp",
     icon: MessageCircle,
     bulk: false,
+    available: true,
     description:
       "One guest at a time. Tap Send and WhatsApp opens with the invitation ready - press send there.",
   },
@@ -24,6 +29,7 @@ export const CHANNELS: ChannelMeta[] = [
     label: "Email",
     icon: Mail,
     bulk: true,
+    available: true,
     description:
       "Select guests and send in bulk. Sent from LavernaEvents in your name - guest replies come to your email.",
   },
@@ -32,15 +38,16 @@ export const CHANNELS: ChannelMeta[] = [
     label: "SMS",
     icon: Smartphone,
     bulk: true,
+    available: true,
     description: "Select guests and send in bulk. A text message with the RSVP link.",
   },
   {
     key: "VOICE_CALL",
     label: "Voice Call",
     icon: Phone,
-    bulk: true,
-    description:
-      "Select guests and send in bulk. An automated call reads the invitation aloud. Uses your voice call credits.",
+    bulk: false,
+    available: false,
+    description: `${VOICE_UNAVAILABLE_MESSAGE}. Please send by SMS, WhatsApp or Email instead.`,
   },
 ];
 

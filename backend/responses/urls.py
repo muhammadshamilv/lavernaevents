@@ -1,6 +1,11 @@
 from django.urls import path
 
-from .views import InvitationCalendarView, InvitationResponsePageView, InvitationSharePreviewView
+from .views import (
+    InvitationCalendarView,
+    InvitationOptOutView,
+    InvitationResponsePageView,
+    InvitationSharePreviewView,
+)
 
 
 urlpatterns = [
@@ -13,6 +18,11 @@ urlpatterns = [
         "respond/<str:response_token>/calendar/",
         InvitationCalendarView.as_view(),
         name="invitation-calendar",
+    ),
+    path(
+        "respond/<str:response_token>/opt-out/",
+        InvitationOptOutView.as_view(),
+        name="invitation-opt-out",
     ),
     path(
         "respond/<str:response_token>/share/",

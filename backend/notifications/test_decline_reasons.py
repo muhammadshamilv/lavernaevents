@@ -4,19 +4,21 @@ Nothing is sent anywhere: this only exercises the database and the API.
 Run:  python manage.py test notifications.test_decline_reasons --settings=config.test_settings
 """
 
-from datetime import date, time
+from datetime import time
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from common.testing import future_date
 from events.models import Event
 from guests.models import Guest
 from invitations.models import Invitation, InvitationTemplate
 from responses.services import MAX_REASON_LENGTH, ResponseError, submit_guest_response
 
 from .models import OrganizerNotification
+
 
 
 def make_organizer(number: str):
@@ -34,7 +36,7 @@ class DeclineReasonBase(TestCase):
         self.organizer = make_organizer("9000000701")
         self.event = Event.objects.create(
             organizer=self.organizer, name="Housewarming", event_type="HOUSEWARMING",
-            event_date=date(2026, 12, 24), event_time=time(18, 0), status="PUBLISHED",
+            event_date=future_date(), event_time=time(18, 0), status="PUBLISHED",
         )
         self.template = InvitationTemplate.objects.create(name="Plain", channel="SMS", body_text="Hi {guest_name}")
         self.guest = Guest.objects.create(event=self.event, name="Asha", mobile_number="919000000801")
@@ -42,7 +44,7 @@ class DeclineReasonBase(TestCase):
             event=self.event, guest=self.guest, template=self.template, response_token="tok-asha-1",
         )
 
-    def respond(self, value, reason=""):
+    def respond(self, value, reason=None):
         return submit_guest_response("tok-asha-1", value, reason)
 
     def inbox(self):
@@ -149,6 +151,26 @@ class PublicResponseApiTests(DeclineReasonBase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(self.inbox().exists())
 
+    def test_an_explicit_empty_reason_clears_it(self):
+        client = APIClient()
+        client.post(self.url(), {"response": "REJECTED", "reason": "Out of town"}, format="json")
+
+        response = client.post(self.url(), {"response": "REJECTED", "reason": "   "}, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["decline_reason"], "")
+        self.guest.refresh_from_db()
+        self.assertEqual(self.guest.decline_reason, "")
+        self.assertFalse(self.inbox().exists())
+
+    def test_declining_again_with_no_reason_field_keeps_it(self):
+        client = APIClient()
+        client.post(self.url(), {"response": "REJECTED", "reason": "Out of town"}, format="json")
+
+        response = client.post(self.url(), {"response": "REJECTED"}, format="json")
+
+        self.assertEqual(response.data["data"]["decline_reason"], "Out of town")
+
     def test_old_clients_without_a_reason_still_work(self):
         response = APIClient().post(self.url(), {"response": "ACCEPTED"}, format="json")
 
@@ -162,7 +184,7 @@ class NotificationInboxApiTests(DeclineReasonBase):
         self.other = make_organizer("9000000702")
         self.other_event = Event.objects.create(
             organizer=self.other, name="Other", event_type="BIRTHDAY",
-            event_date=date(2026, 12, 25), event_time=time(18, 0), status="PUBLISHED",
+            event_date=future_date(), event_time=time(18, 0), status="PUBLISHED",
         )
         other_guest = Guest.objects.create(event=self.other_event, name="Ravi", mobile_number="919000000802")
         self.other_note = OrganizerNotification.objects.create(
@@ -201,6 +223,16 @@ class NotificationInboxApiTests(DeclineReasonBase):
         note.refresh_from_db()
         self.assertTrue(note.is_read)
         self.assertIsNotNone(note.read_at)
+
+    def test_mark_read_keeps_updated_at_so_the_order_does_not_change(self):
+        note = self.inbox().get()
+        before = note.updated_at
+
+        self.client.post(reverse("organizer-notification-mark-read"), {"all": True}, format="json")
+
+        note.refresh_from_db()
+        self.assertTrue(note.is_read)
+        self.assertEqual(note.updated_at, before)
 
     def test_mark_read_cannot_touch_someone_elses_notification(self):
         response = self.client.post(

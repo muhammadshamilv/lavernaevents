@@ -14,7 +14,7 @@ Reading the report costs a fixed handful of queries, however many
 categories or guests the event has.
 """
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum
 from django.utils import timezone
 
@@ -343,9 +343,15 @@ def set_report_adjustments(event, items: list[dict]) -> None:
             note = (item.get("note") or "").strip()[:120]
 
             if existing.update(delta=delta, note=note, updated_at=timezone.now()) == 0:
-                ReportCountAdjustment.objects.create(
-                    event=event, category_id=category_id, delta=delta, note=note
-                )
+                try:
+                    # Savepoint: a concurrent save may have created the row
+                    # since the update above (partial unique constraint, F14).
+                    with transaction.atomic():
+                        ReportCountAdjustment.objects.create(
+                            event=event, category_id=category_id, delta=delta, note=note
+                        )
+                except IntegrityError:
+                    existing.update(delta=delta, note=note, updated_at=timezone.now())
 
 
 def reset_report_adjustments(event) -> int:
