@@ -1,45 +1,49 @@
 # backend/payments/services.py
-"""Online payments through Cashfree (UPI QR / UPI apps / cards / netbanking).
+"""Online payments through Razorpay (Orders API + Standard Checkout).
 
 Flow
 ----
 1. ``create_checkout_session`` / ``create_topup_checkout_session`` create a
-   Cashfree ORDER and store a CREATED payment row. The browser gets the
-   order's ``payment_session_id`` and opens Cashfree's hosted checkout (which
-   shows a UPI QR on desktop and UPI app buttons on phones).
-2. Money is only ever trusted from Cashfree itself: the signed webhook and
-   the status page both RE-FETCH the order from Cashfree's API and only act
-   when it says PAID for the right amount. The browser redirect alone never
-   activates anything.
-3. Every settle step is idempotent, so webhook retries and the status poll
-   can race safely.
+   Razorpay ORDER (amount computed here, in paise) and store a CREATED row.
+   The browser gets the order id and the PUBLIC key id, and opens Razorpay's
+   checkout. An unpaid order for the same plan/pack is reused, so a customer
+   never has two open orders for the same thing.
+2. Money is only ever trusted from Razorpay itself. The checkout result
+   (``verify_checkout``), the signed webhook, the status page and the
+   ``reconcile_payments`` command all RE-FETCH the order and its payments
+   from Razorpay and settle only when Razorpay says the order is paid by a
+   captured payment of exactly the right amount and currency.
+3. Settling is idempotent (row lock + early return when PAID), so all of
+   those paths can race safely. A row marked FAILED can still become PAID:
+   Razorpay orders never expire, so a customer may pay one later.
 
-Note on names: the database columns keep their old names
-(``stripe_checkout_session_id`` / ``stripe_payment_intent_id``) so no
-migration is needed. They now hold the Cashfree ORDER ID and the Cashfree
-PAYMENT ID. The API exposes the order id as ``order_id``.
+Rows of the old Cashfree integration (provider=CASHFREE) are history only:
+they are shown in the billing history and never sent to Razorpay.
 """
 
-import base64
 import hashlib
 import hmac
 import logging
 import re
 import uuid
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
+import razorpay
 import requests
 from django.conf import settings
 from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
 
+from common.models import PaymentProvider
 from memberships.models import MembershipPlan, Subscription
 from memberships.services import (
     SubscriptionError,
-    activate_plan_for_user,
+    activate_or_extend_paid_plan,
     check_can_purchase,
     get_active_subscription,
+    lock_user,
 )
 from memberships.topup_models import TopupPack, TopupPurchase
 
@@ -49,18 +53,53 @@ logger = logging.getLogger(__name__)
 
 CURRENCY = "INR"
 
-API_BASE_URLS = {
-    "sandbox": "https://sandbox.cashfree.com/pg",
-    "production": "https://api.cashfree.com/pg",
+CHECKOUT_NAME = "LavernaEvents"
+
+# (connect, read) seconds for each Razorpay API call.
+REQUEST_TIMEOUT = (5, 10)
+
+PLAN_RECEIPT_PREFIX = "plan_"
+TOPUP_RECEIPT_PREFIX = "topup_"
+
+# Key id prefix -> mode. There is no separate "env" setting that could
+# disagree with the keys.
+KEY_PREFIX_MODES = {"rzp_test_": "test", "rzp_live_": "live"}
+
+# An unpaid order for the same plan/pack younger than this is reused.
+OPEN_ORDER_REUSE_WINDOW = timedelta(hours=24)
+
+# FAILED rows younger than this are still re-checked with Razorpay (longer
+# than Razorpay's late-authorisation window of a few days).
+RECONCILE_WINDOW = timedelta(days=7)
+
+# Capture every payment automatically (otherwise an authorised payment is
+# refunded after a few days). Values from Razorpay's capture-settings docs.
+CAPTURE_SETTINGS = {
+    "capture": "automatic",
+    "capture_options": {
+        "automatic_expiry_period": 12,
+        "manual_expiry_period": 7200,
+        "refund_speed": "normal",
+    },
 }
 
-REQUEST_TIMEOUT_SECONDS = 20
+# What the gateway says about an order. Only "unpaid" may be shown to the
+# customer as "nothing was charged".
+GATEWAY_PAID = "paid"
+GATEWAY_PENDING = "pending"
+GATEWAY_UNPAID = "unpaid"
+GATEWAY_UNKNOWN = "unknown"
 
-PLAN_ORDER_PREFIX = "PLAN_"
-TOPUP_ORDER_PREFIX = "TOPUP_"
+# Payment states that mean money is, or may be, on its way.
+_IN_FLIGHT_PAYMENT_STATES = frozenset({"created", "authorized", "pending"})
 
-# A Cashfree order that can never be paid any more.
-DEAD_ORDER_STATES = frozenset({"EXPIRED", "TERMINATED", "TERMINATION_REQUESTED"})
+_GATEWAY_EXCEPTIONS = (
+    razorpay.errors.BadRequestError,
+    razorpay.errors.GatewayError,
+    razorpay.errors.ServerError,
+    requests.RequestException,
+    ValueError,
+)
 
 
 class PaymentError(Exception):
@@ -73,205 +112,178 @@ class PaymentError(Exception):
 
 
 # --------------------------------------------------
-# Cashfree API helpers
+# Razorpay API helpers
 # --------------------------------------------------
 
-def get_cashfree_mode() -> str:
-    """"sandbox" (test money) or "production" (real money)."""
+def get_razorpay_mode(key_id: str | None = None) -> str | None:
+    """"test" or "live", from the key id prefix; None for anything else."""
 
-    value = (getattr(settings, "CASHFREE_ENV", "") or "sandbox").strip().lower()
+    if key_id is None:
+        key_id = getattr(settings, "RAZORPAY_KEY_ID", "") or ""
 
-    return "production" if value in ("production", "prod", "live") else "sandbox"
+    for prefix, mode in KEY_PREFIX_MODES.items():
+        if key_id.startswith(prefix):
+            return mode
+
+    return None
 
 
 def _credentials() -> tuple[str, str]:
-    app_id = getattr(settings, "CASHFREE_APP_ID", "")
-    secret = getattr(settings, "CASHFREE_SECRET_KEY", "")
+    key_id = getattr(settings, "RAZORPAY_KEY_ID", "") or ""
+    secret = getattr(settings, "RAZORPAY_KEY_SECRET", "") or ""
 
-    if not app_id or not secret:
+    if (
+        not getattr(settings, "PAYMENTS_ENABLED", True)
+        or not key_id
+        or not secret
+        or get_razorpay_mode(key_id) is None
+    ):
         raise PaymentError(
             "Online payments are not configured yet. Please contact support.",
             code="payments_not_configured",
         )
 
-    return app_id, secret
+    return key_id, secret
 
 
-def _cashfree_request(method: str, path: str, payload: dict | None = None):
-    """One call to the Cashfree PG API. Raises PaymentError(gateway_error)."""
+def _client() -> razorpay.Client:
+    return razorpay.Client(auth=_credentials())
 
-    app_id, secret = _credentials()
 
-    headers = {
-        "x-client-id": app_id,
-        "x-client-secret": secret,
-        "x-api-version": getattr(settings, "CASHFREE_API_VERSION", "") or "2025-01-01",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-
-    url = f"{API_BASE_URLS[get_cashfree_mode()]}{path}"
+def _gateway_call(label: str, func, *args):
+    """One Razorpay API call. Raises PaymentError(gateway_error)."""
 
     try:
-        response = requests.request(
-            method,
-            url,
-            json=payload,
-            headers=headers,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-    except requests.RequestException as error:
-        logger.error("Cashfree %s %s failed: %s", method, path, error)
+        return func(*args, timeout=REQUEST_TIMEOUT)
+    except _GATEWAY_EXCEPTIONS as error:
+        # The SDK's error text is Razorpay's own description, never a key.
+        logger.error("Razorpay %s failed: %s: %s", label, type(error).__name__, str(error)[:300])
 
         raise PaymentError(
             "We couldn't reach the payment service. Please try again in a moment.",
             code="gateway_error",
         ) from error
 
-    if response.status_code >= 400:
-        logger.error(
-            "Cashfree %s %s returned %s: %s",
-            method,
-            path,
-            response.status_code,
-            response.text[:300],
-        )
-
-        raise PaymentError(
-            "We couldn't start the payment. Please try again in a moment.",
-            code="gateway_error",
-        )
-
-    try:
-        return response.json()
-    except ValueError as error:
-        logger.error("Cashfree %s %s returned a non-JSON body.", method, path)
-
-        raise PaymentError(
-            "The payment service sent an unexpected answer. Please try again.",
-            code="gateway_error",
-        ) from error
-
-
-def _new_order_id(prefix: str) -> str:
-    # Cashfree allows letters, digits, "_" and "-", up to 50 characters.
-    return f"{prefix}{uuid.uuid4().hex}"
-
 
 def _money(value) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"))
 
 
-def _parse_amount(value) -> Decimal | None:
+def to_paise(value) -> int:
+    """Rupees (Decimal/str) -> integer paise, as Razorpay expects."""
+
+    return int((_money(value) * 100).to_integral_value())
+
+
+def _as_int(value) -> int | None:
     try:
-        return _money(value)
-    except (InvalidOperation, ValueError, TypeError):
+        return int(value)
+    except (TypeError, ValueError, InvalidOperation):
         return None
 
 
-def _amount_matches(order: dict, expected_price) -> bool:
-    """The order Cashfree reports must be for exactly the price we asked for."""
-
-    paid = _parse_amount(order.get("order_amount"))
-    currency = (order.get("order_currency") or CURRENCY).upper()
-
-    return paid is not None and paid == _money(expected_price) and currency == CURRENCY
-
-
-def _customer_details(user) -> dict:
-    digits = re.sub(r"\D", "", getattr(user, "mobile_number", "") or "")[-10:]
-
-    if len(digits) < 10:
-        raise PaymentError(
-            "Your mobile number looks incomplete. Please update it and try again.",
-            code="invalid_mobile",
-        )
-
-    details = {
-        "customer_id": f"user_{user.pk}",
-        "customer_phone": digits,
-    }
-
-    if getattr(user, "email", ""):
-        details["customer_email"] = user.email
+def _prefill(user) -> dict:
+    prefill = {}
 
     if getattr(user, "full_name", ""):
-        details["customer_name"] = user.full_name[:100]
+        prefill["name"] = user.full_name[:100]
 
-    return details
+    if getattr(user, "email", ""):
+        prefill["email"] = user.email
+
+    digits = re.sub(r"\D", "", getattr(user, "mobile_number", "") or "")[-10:]
+
+    if len(digits) == 10:
+        prefill["contact"] = f"+91{digits}"
+
+    return prefill
 
 
-def _create_cashfree_order(user, order_id: str, price, return_url: str) -> dict:
-    """Create the order at Cashfree; returns the checkout info for the browser."""
+def _create_gateway_order(receipt: str, price, notes: dict) -> str:
+    """Create the order at Razorpay; returns its id."""
 
-    order_meta = {"return_url": return_url}
+    amount = to_paise(price)
 
-    # Cashfree calls this URL after each payment. It only works from a public
-    # https address, so it is skipped on a local machine (the status page
-    # still confirms the payment by asking Cashfree directly).
-    backend_url = (getattr(settings, "PUBLIC_BACKEND_URL", "") or "").rstrip("/")
-
-    if backend_url.startswith("https://") and getattr(settings, "CASHFREE_SEND_NOTIFY_URL", True):
-        order_meta["notify_url"] = f"{backend_url}/api/payments/webhook/"
-
-    data = _cashfree_request(
-        "POST",
-        "/orders",
+    order = _gateway_call(
+        "create order",
+        _client().order.create,
         {
-            "order_id": order_id,
-            "order_amount": float(_money(price)),
-            "order_currency": CURRENCY,
-            "customer_details": _customer_details(user),
-            "order_meta": order_meta,
+            "amount": amount,
+            "currency": CURRENCY,
+            "receipt": receipt,
+            "notes": notes,
+            "payment": CAPTURE_SETTINGS,
         },
     )
 
-    session_id = data.get("payment_session_id")
+    order_id = order.get("id") if isinstance(order, dict) else None
 
-    # Use the session id EXACTLY as Cashfree returned it. Never trim or edit
-    # it (Cashfree support: even a "...paymentpayment" ending is valid).
-    if not session_id or data.get("order_id") != order_id:
-        logger.error("Cashfree create-order reply is missing fields: %s", list(data))
+    if (
+        not order_id
+        or _as_int(order.get("amount")) != amount
+        or (order.get("currency") or "").upper() != CURRENCY
+    ):
+        logger.error("Razorpay create-order reply is not as expected (receipt %s).", receipt)
 
         raise PaymentError(
             "We couldn't start the payment. Please try again in a moment.",
             code="gateway_error",
         )
 
-    # Only the length and the last few characters are logged (never the whole
-    # id), enough to spot a malformed session id when debugging checkout.
-    logger.info(
-        "Cashfree order %s created (mode=%s, session id length=%s, ends with %r)",
-        order_id,
-        get_cashfree_mode(),
-        len(session_id),
-        session_id[-12:],
-    )
+    logger.info("Razorpay order %s created (mode=%s, receipt %s)", order_id, get_razorpay_mode(), receipt)
+
+    return order_id
+
+
+def _checkout_info(record, kind: str, description: str) -> dict:
+    """What the browser needs to open Razorpay Checkout. Never a secret."""
+
+    key_id, _ = _credentials()
 
     return {
-        "order_id": order_id,
-        "payment_session_id": session_id,
-        "cashfree_mode": get_cashfree_mode(),
+        "order_id": record.provider_order_id,
+        "kind": kind,
+        "amount": to_paise(record.amount),
+        "currency": CURRENCY,
+        "key_id": key_id,
+        "mode": get_razorpay_mode(key_id),
+        "name": CHECKOUT_NAME,
+        "description": description,
+        "prefill": _prefill(record.user),
     }
 
 
-def _fetch_order(order_id: str) -> dict:
-    return _cashfree_request("GET", f"/orders/{order_id}")
+def _fetch_gateway(order_id: str) -> tuple[dict, list]:
+    """Razorpay's order and its payments."""
+
+    client = _client()
+    order = _gateway_call("fetch order", client.order.fetch, order_id)
+    payments = _gateway_call("fetch order payments", client.order.payments, order_id)
+
+    items = payments.get("items") if isinstance(payments, dict) else None
+
+    return (order if isinstance(order, dict) else {}), (items if isinstance(items, list) else [])
 
 
-def _fetch_success_payment_id(order_id: str) -> str:
-    """The Cashfree payment id of the successful attempt. Best effort."""
+def _gateway_state(order: dict, payments: list) -> tuple[str, dict | None]:
+    """(state, captured payment) from Razorpay's own data."""
 
-    try:
-        attempts = _cashfree_request("GET", f"/orders/{order_id}/payments")
-    except PaymentError:
-        return ""
+    captured = next(
+        (p for p in payments if (p.get("status") or "").lower() == "captured"),
+        None,
+    )
+    order_paid = (order.get("status") or "").lower() == "paid"
 
-    for attempt in attempts if isinstance(attempts, list) else []:
-        if (attempt.get("payment_status") or "").upper() == "SUCCESS":
-            return str(attempt.get("cf_payment_id") or "")
+    if order_paid and captured is not None:
+        return GATEWAY_PAID, captured
 
-    return ""
+    if order_paid or captured is not None or any(
+        (p.get("status") or "").lower() in _IN_FLIGHT_PAYMENT_STATES for p in payments
+    ):
+        # Money is, or may be, on its way: never "nothing was charged".
+        return GATEWAY_PENDING, None
+
+    return GATEWAY_UNPAID, None
 
 
 def _check_purchaser(user) -> None:
@@ -281,15 +293,87 @@ def _check_purchaser(user) -> None:
         raise PaymentError(error.message, code=error.code) from error
 
 
+def _new_receipt(prefix: str) -> str:
+    # Razorpay: receipt at most 40 characters, unique.
+    return f"{prefix}{uuid.uuid4().hex}"
+
+
+# --------------------------------------------------
+# Reusing an open order (one open order per plan / pack)
+# --------------------------------------------------
+
+REUSE = "reuse"
+NEW = "new"
+ALREADY_PAID = "already_paid"
+
+
+def _open_order(queryset):
+    return (
+        queryset.filter(
+            provider=PaymentProvider.RAZORPAY,
+            status="CREATED",
+            created_at__gte=timezone.now() - OPEN_ORDER_REUSE_WINDOW,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
+def _decide_open_order(record, price) -> str:
+    """What to do with an open (CREATED) order for the same plan/pack.
+
+    Checked with Razorpay first:
+    * paid -> settled now; ALREADY_PAID (the caller tells the customer);
+    * being paid -> PaymentError(payment_in_progress);
+    * unpaid at the same price -> REUSE (Razorpay allows retrying it);
+    * unpaid at a changed price -> closed as FAILED (it can still settle if
+      paid later at its own price), and NEW.
+    Called with the user row locked.
+    """
+
+    if record is None:
+        return NEW
+
+    order, payments = _fetch_gateway(record.provider_order_id)
+    state, captured = _gateway_state(order, payments)
+
+    if state == GATEWAY_PAID:
+        settle_order(order, captured)
+        return ALREADY_PAID
+
+    if state == GATEWAY_PENDING:
+        raise PaymentError(
+            "A payment for this is still being processed. Please wait a few minutes "
+            "and check your billing page.",
+            code="payment_in_progress",
+        )
+
+    if _money(record.amount) == _money(price):
+        return REUSE
+
+    type(record).objects.filter(pk=record.pk, status="CREATED").update(
+        status="FAILED",
+        last_failure_reason="Closed unpaid: the price changed.",
+        updated_at=timezone.now(),
+    )
+
+    return NEW
+
+
+def _already_paid_error() -> PaymentError:
+    return PaymentError(
+        "Your earlier payment for this went through and has now been applied.",
+        code="order_already_paid",
+    )
+
+
 # --------------------------------------------------
 # Plan purchases
 # --------------------------------------------------
 
-def create_checkout_session(user, plan_slug: str, return_url: str):
-    """Create a Cashfree order for a PAID membership plan.
+def create_checkout_session(user, plan_slug: str):
+    """Create (or reuse) a Razorpay order for a PAID membership plan.
 
-    ``return_url`` is where Cashfree sends the customer afterwards (it must
-    already contain the order id - see the view).
     Returns (payment, checkout_info).
     """
 
@@ -318,80 +402,48 @@ def create_checkout_session(user, plan_slug: str, return_url: str):
             code="already_subscribed",
         )
 
-    order_id = _new_order_id(PLAN_ORDER_PREFIX)
+    _credentials()  # fail fast before touching anything
 
-    info = _create_cashfree_order(user, order_id, plan.price, return_url.format(order_id=order_id))
+    with transaction.atomic():
+        # One purchase at a time per user: a double click waits here.
+        lock_user(user)
 
-    payment = Payment.objects.create(
-        user=user,
-        plan=plan,
-        stripe_checkout_session_id=order_id,
-        amount=plan.price,
-        currency=CURRENCY,
-        status=Payment.Status.CREATED,
-    )
+        payment = _open_order(Payment.objects.filter(user=user, plan=plan))
+        decision = _decide_open_order(payment, plan.price)
 
-    return payment, info
-
-
-def _settle_plan(payment: Payment, order: dict, order_status: str, cf_payment_id: str) -> Payment:
-    if payment.status == Payment.Status.PAID:
-        return payment
-
-    if order_status == "PAID":
-        if not _amount_matches(order, payment.amount):
-            logger.error(
-                "Cashfree amount mismatch for order %s: expected %s, got %s",
-                payment.stripe_checkout_session_id,
-                payment.amount,
-                order.get("order_amount"),
-            )
-            raise PaymentError(
-                "The paid amount does not match the plan price.",
-                code="amount_mismatch",
+        if decision == NEW:
+            order_id = _create_gateway_order(
+                _new_receipt(PLAN_RECEIPT_PREFIX),
+                plan.price,
+                {"user_id": str(user.pk), "kind": "PLAN", "plan_slug": plan.slug},
             )
 
-        payment.status = Payment.Status.PAID
-        payment.stripe_payment_intent_id = cf_payment_id or payment.stripe_payment_intent_id
-        payment.save(update_fields=["status", "stripe_payment_intent_id", "updated_at"])
+            payment = Payment.objects.create(
+                user=user,
+                plan=plan,
+                provider=PaymentProvider.RAZORPAY,
+                provider_order_id=order_id,
+                amount=plan.price,
+                currency=CURRENCY,
+                status=Payment.Status.CREATED,
+            )
 
-        activate_plan_for_user(payment.user, payment.plan)
+    # Raised outside the transaction so the settlement above is kept.
+    if decision == ALREADY_PAID:
+        raise _already_paid_error()
 
-    elif order_status in DEAD_ORDER_STATES and payment.status == Payment.Status.CREATED:
-        payment.status = Payment.Status.FAILED
-        payment.save(update_fields=["status", "updated_at"])
-
-    return payment
-
-
-def get_payment_status(order_id: str, user) -> Payment:
-    """The payment for an order, scoped to the requesting user.
-
-    If it is still CREATED, Cashfree is asked directly, so the page works
-    even when the webhook is slow or cannot reach this server (local dev).
-    """
-
-    payment = Payment.objects.select_related("plan").filter(
-        stripe_checkout_session_id=order_id,
-        user=user,
-    ).first()
-
-    if payment is None:
-        raise PaymentError("Payment record not found.", code="payment_not_found")
-
-    if payment.status == Payment.Status.CREATED:
-        _reconcile_with_cashfree(order_id)
-        payment.refresh_from_db()
-
-    return payment
+    return payment, _checkout_info(payment, "PLAN", f"{plan.name} plan")
 
 
 # --------------------------------------------------
 # Topup pack purchases
 # --------------------------------------------------
 
-def create_topup_checkout_session(user, pack_id: int, return_url: str):
-    """Create a Cashfree order for a TopupPack. Returns (purchase, checkout_info)."""
+def create_topup_checkout_session(user, pack_id: int):
+    """Create (or reuse) a Razorpay order for a TopupPack.
+
+    Returns (purchase, checkout_info).
+    """
 
     _check_purchaser(user)
 
@@ -432,78 +484,234 @@ def create_topup_checkout_session(user, pack_id: int, return_url: str):
                 code="voice_not_available",
             )
 
-    order_id = _new_order_id(TOPUP_ORDER_PREFIX)
+    _credentials()
 
-    info = _create_cashfree_order(user, order_id, pack.price, return_url.format(order_id=order_id))
+    with transaction.atomic():
+        lock_user(user)
 
-    purchase = TopupPurchase.objects.create(
-        user=user,
-        pack=pack,
-        stripe_checkout_session_id=order_id,
-        amount=pack.price,
-        status=TopupPurchase.Status.CREATED,
+        purchase = _open_order(TopupPurchase.objects.filter(user=user, pack=pack))
+        decision = _decide_open_order(purchase, pack.price)
+
+        if decision == NEW:
+            order_id = _create_gateway_order(
+                _new_receipt(TOPUP_RECEIPT_PREFIX),
+                pack.price,
+                {"user_id": str(user.pk), "kind": "TOPUP", "pack_id": str(pack.pk)},
+            )
+
+            purchase = TopupPurchase.objects.create(
+                user=user,
+                pack=pack,
+                provider=PaymentProvider.RAZORPAY,
+                provider_order_id=order_id,
+                amount=pack.price,
+                status=TopupPurchase.Status.CREATED,
+            )
+
+    if decision == ALREADY_PAID:
+        raise _already_paid_error()
+
+    return purchase, _checkout_info(purchase, "TOPUP", pack.name)
+
+
+# --------------------------------------------------
+# Settling an order (plan OR topup) from Razorpay's own data
+# --------------------------------------------------
+
+def _money_matches(record, order: dict, payment: dict) -> bool:
+    """Razorpay's order and captured payment are exactly ours."""
+
+    expected = to_paise(record.amount)
+
+    return (
+        order.get("id") == record.provider_order_id
+        and payment.get("order_id") == record.provider_order_id
+        and _as_int(order.get("amount")) == expected
+        and _as_int(payment.get("amount")) == expected
+        and (order.get("currency") or "").upper() == CURRENCY
+        and (payment.get("currency") or "").upper() == CURRENCY
     )
 
-    return purchase, info
+
+def _credit_topup(purchase: TopupPurchase) -> None:
+    # Lock the user first, so a plan switch running at the same moment
+    # cannot cancel the subscription this credit lands on.
+    lock_user(purchase.user)
+
+    subscription = get_active_subscription(purchase.user)
+    pack = purchase.pack
+
+    if subscription is None:
+        # Rare: the plan ended between paying and confirmation. The money
+        # was received, so the purchase stays PAID; support must credit it.
+        logger.error(
+            "Topup %s paid but user %s has no active subscription to credit.",
+            purchase.pk,
+            purchase.user_id,
+        )
+        return
+
+    field = "invitations_topup" if pack.kind == TopupPack.Kind.INVITATIONS else "voice_calls_topup"
+
+    Subscription.objects.filter(pk=subscription.pk).update(
+        **{field: dj_models.F(field) + pack.quantity},
+        updated_at=timezone.now(),
+    )
 
 
-def _settle_topup(
-    purchase: TopupPurchase, order: dict, order_status: str, cf_payment_id: str
-) -> TopupPurchase:
-    if purchase.status == TopupPurchase.Status.PAID:
-        return purchase
+def _locked_record(order_id: str):
+    payment = (
+        Payment.objects.select_for_update(of=("self",))
+        .select_related("plan", "user")
+        .filter(provider=PaymentProvider.RAZORPAY, provider_order_id=order_id)
+        .first()
+    )
 
-    if order_status == "PAID":
-        if not _amount_matches(order, purchase.amount):
+    if payment is not None:
+        return payment
+
+    return (
+        TopupPurchase.objects.select_for_update(of=("self",))
+        .select_related("pack", "user")
+        .filter(provider=PaymentProvider.RAZORPAY, provider_order_id=order_id)
+        .first()
+    )
+
+
+def settle_order(order: dict, payment: dict):
+    """Mark an order PAID and give the customer what they bought. Idempotent.
+
+    ``order`` and ``payment`` must be Razorpay's own answers (Fetch Order /
+    Fetch Payments of an order), never data from a browser or an
+    unverified request. CREATED and FAILED rows can both become PAID.
+    """
+
+    order_id = order.get("id")
+
+    with transaction.atomic():
+        record = _locked_record(order_id) if order_id else None
+
+        if record is None:
+            raise PaymentError(
+                "No payment record found for this order.",
+                code="payment_not_found",
+            )
+
+        if record.status == record.Status.PAID:
+            return record
+
+        if (
+            (order.get("status") or "").lower() != "paid"
+            or (payment.get("status") or "").lower() != "captured"
+            or not _money_matches(record, order, payment)
+        ):
             logger.error(
-                "Cashfree amount mismatch for topup order %s: expected %s, got %s",
-                purchase.stripe_checkout_session_id,
-                purchase.amount,
-                order.get("order_amount"),
+                "Razorpay order %s does not match our record (expected %s paise %s); not settled.",
+                order_id,
+                to_paise(record.amount),
+                CURRENCY,
             )
             raise PaymentError(
-                "The paid amount does not match the pack price.",
+                "The paid amount does not match the price.",
                 code="amount_mismatch",
             )
 
-        purchase.status = TopupPurchase.Status.PAID
-        purchase.stripe_payment_intent_id = cf_payment_id or purchase.stripe_payment_intent_id
-        purchase.save(update_fields=["status", "stripe_payment_intent_id", "updated_at"])
+        record.status = record.Status.PAID
+        record.provider_payment_id = str(payment.get("id") or "")
+        record.save(update_fields=["status", "provider_payment_id", "updated_at"])
 
-        subscription = get_active_subscription(purchase.user)
-        pack = purchase.pack
+        if isinstance(record, Payment):
+            activate_or_extend_paid_plan(record.user, record.plan)
+        else:
+            _credit_topup(record)
 
-        if subscription is None:
-            # Rare: the plan ended between paying and confirmation. The money
-            # was received, so the purchase stays PAID; support must credit it.
-            logger.error(
-                "Topup %s paid but user %s has no active subscription to credit.",
-                purchase.pk,
-                purchase.user_id,
-            )
-        elif pack.kind == TopupPack.Kind.INVITATIONS:
-            Subscription.objects.filter(pk=subscription.pk).update(
-                invitations_topup=dj_models.F("invitations_topup") + pack.quantity,
-                updated_at=timezone.now(),
-            )
-        elif pack.kind == TopupPack.Kind.VOICE_CALLS:
-            Subscription.objects.filter(pk=subscription.pk).update(
-                voice_calls_topup=dj_models.F("voice_calls_topup") + pack.quantity,
-                updated_at=timezone.now(),
-            )
+    logger.info("Razorpay order %s settled.", order_id)
 
-    elif order_status in DEAD_ORDER_STATES and purchase.status == TopupPurchase.Status.CREATED:
-        purchase.status = TopupPurchase.Status.FAILED
-        purchase.save(update_fields=["status", "updated_at"])
+    return record
 
-    return purchase
+
+def settle_from_gateway(order_id: str) -> str:
+    """Ask Razorpay about one order and settle it if paid.
+
+    Returns the gateway state. Raises PaymentError (gateway_error,
+    amount_mismatch, payment_not_found).
+    """
+
+    order, payments = _fetch_gateway(order_id)
+    state, captured = _gateway_state(order, payments)
+
+    if state == GATEWAY_PAID:
+        settle_order(order, captured)
+
+    return state
+
+
+def _is_recheckable(record) -> bool:
+    if record.provider != PaymentProvider.RAZORPAY:
+        return False
+
+    if record.status == record.Status.CREATED:
+        return True
+
+    return (
+        record.status == record.Status.FAILED
+        and record.created_at >= timezone.now() - RECONCILE_WINDOW
+    )
+
+
+def refresh_record(record) -> str:
+    """Bring one of our rows up to date with Razorpay. Never raises.
+
+    Returns the gateway state. "unpaid" is returned ONLY when Razorpay was
+    asked and confirmed nothing is paid or on its way.
+    """
+
+    if record.status == record.Status.PAID:
+        return GATEWAY_PAID
+
+    if not _is_recheckable(record):
+        return GATEWAY_UNKNOWN
+
+    try:
+        state = settle_from_gateway(record.provider_order_id)
+    except PaymentError as error:
+        logger.warning("Could not reconcile order %s: %s", record.provider_order_id, error.code)
+        state = GATEWAY_UNKNOWN
+
+    record.refresh_from_db()
+
+    if record.status == record.Status.PAID:
+        return GATEWAY_PAID
+
+    return state
+
+
+# --------------------------------------------------
+# Status (polled by the payment pages)
+# --------------------------------------------------
+
+def get_payment_status(order_id: str, user) -> Payment:
+    """The plan payment for an order, scoped to the requesting user, checked
+    with Razorpay when unfinished. Sets ``payment.gateway_state``."""
+
+    payment = Payment.objects.select_related("plan", "user").filter(
+        provider_order_id=order_id,
+        user=user,
+    ).first()
+
+    if payment is None:
+        raise PaymentError("Payment record not found.", code="payment_not_found")
+
+    payment.gateway_state = refresh_record(payment)
+
+    return payment
 
 
 def get_topup_purchase_status(order_id: str, user) -> TopupPurchase:
     """The topup purchase for an order, scoped to the requesting user."""
 
-    purchase = TopupPurchase.objects.select_related("pack").filter(
-        stripe_checkout_session_id=order_id,
+    purchase = TopupPurchase.objects.select_related("pack", "user").filter(
+        provider_order_id=order_id,
         user=user,
     ).first()
 
@@ -513,176 +721,210 @@ def get_topup_purchase_status(order_id: str, user) -> TopupPurchase:
             code="topup_purchase_not_found",
         )
 
-    if purchase.status == TopupPurchase.Status.CREATED:
-        _reconcile_with_cashfree(order_id)
-        purchase.refresh_from_db()
+    purchase.gateway_state = refresh_record(purchase)
 
     return purchase
 
 
 # --------------------------------------------------
-# Settling an order (plan OR topup) from Cashfree's own data
+# Checkout result (Razorpay Checkout's success handler)
 # --------------------------------------------------
 
-def _record_exists(order_id: str) -> bool:
-    return (
-        Payment.objects.filter(stripe_checkout_session_id=order_id).exists()
-        or TopupPurchase.objects.filter(stripe_checkout_session_id=order_id).exists()
-    )
+def verify_checkout(user, order_id: str, payment_id: str, signature: str):
+    """Check the signature Razorpay Checkout returned, then settle.
 
-
-def settle_order(order: dict, cf_payment_id: str = ""):
-    """Apply Cashfree's view of an order to our records. Idempotent.
-
-    ``order`` must be the answer of Cashfree's "Get Order" call, never data
-    that came straight from a browser or an unverified request.
+    The signature proves the browser's answer came from Razorpay, but money
+    is still only trusted after re-fetching the order. Returns
+    (record, kind, gateway_state).
     """
 
-    order_id = order.get("order_id")
-    order_status = (order.get("order_status") or "").upper()
+    record = Payment.objects.select_related("plan", "user").filter(
+        provider=PaymentProvider.RAZORPAY, provider_order_id=order_id, user=user
+    ).first()
+    kind = "PLAN"
 
-    with transaction.atomic():
-        payment = (
-            Payment.objects.select_for_update(of=("self",))
-            .select_related("plan", "user")
-            .filter(stripe_checkout_session_id=order_id)
-            .first()
-        )
+    if record is None:
+        record = TopupPurchase.objects.select_related("pack", "user").filter(
+            provider=PaymentProvider.RAZORPAY, provider_order_id=order_id, user=user
+        ).first()
+        kind = "TOPUP"
 
-        if payment is not None:
-            return _settle_plan(payment, order, order_status, cf_payment_id)
-
-        purchase = (
-            TopupPurchase.objects.select_for_update(of=("self",))
-            .select_related("pack", "user")
-            .filter(stripe_checkout_session_id=order_id)
-            .first()
-        )
-
-        if purchase is not None:
-            return _settle_topup(purchase, order, order_status, cf_payment_id)
-
-    raise PaymentError(
-        "No payment record found for this order.",
-        code="payment_not_found",
-    )
-
-
-def _reconcile_with_cashfree(order_id: str) -> None:
-    """Ask Cashfree for the order state and apply it. Never raises."""
+    if record is None:
+        raise PaymentError("Payment record not found.", code="payment_not_found")
 
     try:
-        order = _fetch_order(order_id)
-        order_status = (order.get("order_status") or "").upper()
+        _client().utility.verify_payment_signature(
+            {
+                # Our own stored order id, never one sent by the browser.
+                "razorpay_order_id": record.provider_order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": signature,
+            }
+        )
+    except (razorpay.errors.SignatureVerificationError, TypeError, ValueError) as error:
+        logger.warning("Razorpay checkout signature rejected for order %s.", order_id)
 
-        if order_status == "PAID":
-            settle_order(order, _fetch_success_payment_id(order_id))
-        elif order_status in DEAD_ORDER_STATES:
-            settle_order(order)
-        elif order_status == "ACTIVE" and _customer_walked_away(order_id):
-            _mark_abandoned(order_id)
+        raise PaymentError(
+            "We couldn't confirm this payment. If money was taken, it will be "
+            "confirmed automatically within a few minutes.",
+            code="invalid_signature",
+        ) from error
 
-    except PaymentError as error:
-        logger.warning("Could not reconcile order %s: %s", order_id, error)
-
-
-# Attempt states that mean money is, or may be, on its way.
-_IN_FLIGHT_ATTEMPT_STATES = frozenset({"SUCCESS", "PENDING"})
-
-
-def _customer_walked_away(order_id: str) -> bool:
-    """True when the customer is back on our site but nothing was paid.
-
-    Cashfree keeps a cancelled order ACTIVE (the customer could still pay it),
-    so without this the status page would wait for ever after "Cancel".
-    Called only from the status page, i.e. after the customer was sent back.
-    Anything paid or still pending counts as "not walked away"; if Cashfree
-    cannot be asked, the answer is no (the page just keeps waiting).
-    """
-
-    try:
-        attempts = _cashfree_request("GET", f"/orders/{order_id}/payments")
-    except PaymentError:
-        return False
-
-    for attempt in attempts if isinstance(attempts, list) else []:
-        if (attempt.get("payment_status") or "").upper() in _IN_FLIGHT_ATTEMPT_STATES:
-            return False
-
-    return True
-
-
-def _mark_abandoned(order_id: str) -> None:
-    """Close a still-unpaid record. If the customer pays the same order later
-    (browser Back button), the webhook / next status check still marks it PAID.
-    """
-
-    Payment.objects.filter(
-        stripe_checkout_session_id=order_id, status=Payment.Status.CREATED
-    ).update(status=Payment.Status.FAILED, updated_at=timezone.now())
-
-    TopupPurchase.objects.filter(
-        stripe_checkout_session_id=order_id, status=TopupPurchase.Status.CREATED
-    ).update(status=TopupPurchase.Status.FAILED, updated_at=timezone.now())
+    return record, kind, refresh_record(record)
 
 
 # --------------------------------------------------
 # Webhook
 # --------------------------------------------------
 
-def verify_webhook_signature(raw_body: bytes, timestamp: str, signature: str) -> bool:
-    """Check Cashfree's ``x-webhook-signature``.
+def verify_webhook_signature(raw_body: bytes, signature: str) -> bool:
+    """Check ``X-Razorpay-Signature``: hex HMAC-SHA256 of the RAW body,
+    keyed with the webhook secret (not the API key secret).
 
-    The signature is base64(HMAC-SHA256(secret key, timestamp + raw body)).
-    The raw bytes must be used, never re-serialised JSON. A "timestamp.body"
-    variant shown in some of Cashfree's pseudo-code is accepted too; both
-    are keyed with the secret, so neither can be forged.
+    Same algorithm as the SDK's verify_webhook_signature, but over the raw
+    bytes (the SDK needs a str) and never raising on odd input.
     """
 
-    secret = getattr(settings, "CASHFREE_SECRET_KEY", "")
+    secret = getattr(settings, "RAZORPAY_WEBHOOK_SECRET", "") or ""
 
-    if not secret or not timestamp or not signature:
+    if not secret or not signature or not isinstance(raw_body, bytes):
         return False
 
-    stamp = timestamp.encode()
+    expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
 
-    for message in (stamp + raw_body, stamp + b"." + raw_body):
-        digest = base64.b64encode(
-            hmac.new(secret.encode(), message, hashlib.sha256).digest()
-        ).decode()
+    return hmac.compare_digest(expected.encode(), signature.strip().encode("utf-8", "replace"))
 
-        if hmac.compare_digest(digest, signature.strip()):
-            return True
 
-    return False
+def _record_exists(order_id: str) -> bool:
+    return (
+        Payment.objects.filter(provider=PaymentProvider.RAZORPAY, provider_order_id=order_id).exists()
+        or TopupPurchase.objects.filter(
+            provider=PaymentProvider.RAZORPAY, provider_order_id=order_id
+        ).exists()
+    )
+
+
+SETTLE_EVENTS = frozenset({"payment.captured", "order.paid"})
 
 
 def handle_webhook_event(payload: dict) -> None:
-    """Process one verified webhook. Raises PaymentError(gateway_error) when
-    Cashfree could not be asked, so the view can answer 5xx and Cashfree retries.
+    """Process one verified webhook.
 
-    Only a successful payment changes anything. A failed attempt does NOT end
-    the order (the customer can retry on the same checkout), and expired
-    orders are picked up by the status page.
+    payment.captured / order.paid -> re-fetch from Razorpay and settle.
+    payment.failed -> remember the reason only: the order stays open, the
+    customer can retry on it. Anything else is ignored.
+
+    Raises PaymentError(gateway_error) when Razorpay could not be asked, so
+    the view answers 5xx and Razorpay retries; other PaymentErrors (amount
+    mismatch) are a problem a retry cannot fix.
     """
 
-    event_type = payload.get("type", "")
-    data = payload.get("data") or {}
-    order_id = (data.get("order") or {}).get("order_id")
+    event = payload.get("event") or ""
+    body = payload.get("payload") or {}
+    payment_entity = (body.get("payment") or {}).get("entity") or {}
+    order_entity = (body.get("order") or {}).get("entity") or {}
+    order_id = payment_entity.get("order_id") or order_entity.get("id")
 
-    if event_type != "PAYMENT_SUCCESS_WEBHOOK" or not order_id:
-        logger.info("Cashfree webhook ignored: %s", event_type or "no type")
+    if event not in SETTLE_EVENTS and event != "payment.failed":
+        logger.info("Razorpay webhook ignored: %s", event or "no event")
         return
 
-    if not _record_exists(order_id):
-        logger.warning("Cashfree webhook for an unknown order: %s", order_id)
+    if not order_id or not _record_exists(order_id):
+        logger.warning("Razorpay webhook %s for an unknown order: %s", event, order_id)
         return
 
-    # Never trust the webhook body for money: ask Cashfree.
-    order = _fetch_order(order_id)
-    cf_payment_id = str((data.get("payment") or {}).get("cf_payment_id") or "")
+    if event == "payment.failed":
+        reason = str(
+            payment_entity.get("error_description")
+            or payment_entity.get("error_reason")
+            or "Payment failed."
+        )[:255]
 
-    settle_order(order, cf_payment_id or _fetch_success_payment_id(order_id))
+        for model in (Payment, TopupPurchase):
+            model.objects.filter(
+                provider=PaymentProvider.RAZORPAY, provider_order_id=order_id
+            ).exclude(status="PAID").update(last_failure_reason=reason, updated_at=timezone.now())
+
+        logger.info("Razorpay payment failed for order %s (order stays open).", order_id)
+        return
+
+    # Never trust the webhook body for money: ask Razorpay.
+    settle_from_gateway(order_id)
+
+
+# --------------------------------------------------
+# Reconciliation (manage.py reconcile_payments)
+# --------------------------------------------------
+
+# An unpaid CREATED order older than this is closed (FAILED). It can still
+# become PAID later if the customer pays it after all.
+ABANDON_AFTER = timedelta(hours=24)
+
+
+def reconcile_recent_orders(*, days: int = 7, limit: int = 200, dry_run: bool = False) -> dict:
+    """Re-check recent unfinished Razorpay orders. Idempotent.
+
+    * paid at Razorpay -> settled (CREATED or FAILED rows alike);
+    * unpaid and CREATED for over ABANDON_AFTER -> closed as FAILED;
+    * anything else is left alone.
+    Checks at most `limit` orders (newest first). Never raises for one
+    order; failures are counted in "errors".
+    """
+
+    counts = {"checked": 0, "settled": 0, "closed": 0, "pending": 0, "errors": 0}
+
+    if not getattr(settings, "PAYMENTS_ENABLED", True):
+        return counts
+
+    _credentials()  # misconfigured -> PaymentError for the caller
+
+    now = timezone.now()
+    rows = []
+
+    for model in (Payment, TopupPurchase):
+        rows.extend(
+            (model, order_id, status, created_at)
+            for order_id, status, created_at in model.objects.filter(
+                provider=PaymentProvider.RAZORPAY,
+                status__in=("CREATED", "FAILED"),
+                created_at__gte=now - timedelta(days=days),
+            )
+            .order_by("-created_at")
+            .values_list("provider_order_id", "status", "created_at")[:limit]
+        )
+
+    rows.sort(key=lambda row: row[3], reverse=True)
+
+    for model, order_id, status, created_at in rows[:limit]:
+        counts["checked"] += 1
+
+        try:
+            order, payments = _fetch_gateway(order_id)
+            state, captured = _gateway_state(order, payments)
+
+            if state == GATEWAY_PAID:
+                if not dry_run:
+                    settle_order(order, captured)
+                counts["settled"] += 1
+
+            elif state == GATEWAY_PENDING:
+                counts["pending"] += 1
+
+            elif status == "CREATED" and created_at < now - ABANDON_AFTER:
+                if not dry_run:
+                    model.objects.filter(provider_order_id=order_id, status="CREATED").update(
+                        status="FAILED", updated_at=timezone.now()
+                    )
+                    model.objects.filter(provider_order_id=order_id, last_failure_reason="").update(
+                        last_failure_reason="Closed unpaid after 24 hours."
+                    )
+                counts["closed"] += 1
+
+        except PaymentError as error:
+            counts["errors"] += 1
+            logger.warning("reconcile_payments: order %s not checked (%s)", order_id, error.code)
+
+    return counts
 
 
 # --------------------------------------------------

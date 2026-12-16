@@ -11,8 +11,8 @@ What it does:
   anything in .env. Code that reads a key at runtime with decouple.config()
   sees the blank too, so every sender reports "not configured" instead of
   calling out. Tests that exercise a sender mock it explicitly.
-* Cashfree gets obvious sandbox placeholder values (tests mock the HTTP
-  calls; the placeholders only let the code path run).
+* Razorpay gets obvious placeholder test-mode values (tests mock the SDK;
+  the placeholders only let the code path run).
 * Points HTTP(S)_PROXY at a closed local port as a last safety net: a test
   that forgets to mock a provider fails loudly instead of reaching it.
 """
@@ -48,9 +48,10 @@ _FORCED_ENV = {
     "TWILIO_SMS_FROM_NUMBER": "",
     "PUBLIC_BACKEND_URL": "",
     "PROXY_SHARED_SECRET": "",
-    "CASHFREE_ENV": "sandbox",
-    "CASHFREE_APP_ID": "sandbox-test-app-id",
-    "CASHFREE_SECRET_KEY": "sandbox-test-secret",
+    "RAZORPAY_KEY_ID": "rzp_test_placeholder",
+    "RAZORPAY_KEY_SECRET": "placeholder-key-secret",
+    "RAZORPAY_WEBHOOK_SECRET": "placeholder-webhook-secret",
+    "PAYMENTS_ENABLED": "True",
     "CELERY_BROKER_URL": "memory://",
     "CELERY_RESULT_BACKEND": "cache+memory://",
     # Network safety net (see module docstring).

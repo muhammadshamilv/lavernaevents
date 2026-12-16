@@ -132,7 +132,7 @@ export default function PaymentStatusCard({ tone, title, message, details, redir
 
         <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-slate-400">
           <Check className="h-3.5 w-3.5" />
-          Payments are handled by Cashfree. We never see your card or UPI details.
+          Payments are handled by Razorpay. We never see your card or UPI details.
         </p>
       </motion.div>
     </div>

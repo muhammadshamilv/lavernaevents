@@ -125,7 +125,7 @@ const PROMISES: Array<{ icon: LucideIcon; title: string; description: string }> 
   {
     icon: CreditCard,
     title: "Secure payments",
-    description: "Plans are paid through Cashfree's secure checkout. Your card and UPI details never touch our servers.",
+    description: "Plans are paid through Razorpay's secure checkout. Your card and UPI details never touch our servers.",
   },
 ];
 

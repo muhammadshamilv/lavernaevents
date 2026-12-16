@@ -23,17 +23,18 @@ class PaymentAdmin(ReadOnlyFinanceAdmin):
         "amount",
         "currency",
         "status",
-        "stripe_checkout_session_id",
+        "provider",
+        "provider_order_id",
         "created_at",
     )
 
-    list_filter = ("status", "plan")
+    list_filter = ("status", "provider", "plan")
 
     search_fields = (
         "user__mobile_number",
         "user__email",
-        "stripe_checkout_session_id",
-        "stripe_payment_intent_id",
+        "provider_order_id",
+        "provider_payment_id",
     )
 
     ordering = ("-created_at",)
@@ -44,8 +45,10 @@ class PaymentAdmin(ReadOnlyFinanceAdmin):
         "amount",
         "currency",
         "status",
-        "stripe_checkout_session_id",
-        "stripe_payment_intent_id",
+        "provider",
+        "provider_order_id",
+        "provider_payment_id",
+        "last_failure_reason",
         "created_at",
         "updated_at",
     )

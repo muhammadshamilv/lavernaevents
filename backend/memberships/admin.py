@@ -202,8 +202,8 @@ class TopupPurchaseAdmin(admin.ModelAdmin):
     """Payment records: view only, so they can never be edited by hand."""
 
     list_display = ("user", "pack", "amount", "status", "created_at")
-    list_filter = ("status", "pack__kind")
-    search_fields = ("user__mobile_number", "user__email", "stripe_checkout_session_id")
+    list_filter = ("status", "provider", "pack__kind")
+    search_fields = ("user__mobile_number", "user__email", "provider_order_id")
     ordering = ("-created_at",)
 
     def has_add_permission(self, request):

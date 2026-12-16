@@ -14,6 +14,7 @@ from .serializers import (
     PaymentHistoryItemSerializer,
     PaymentSerializer,
     TopupPurchaseSerializer,
+    VerifyCheckoutSerializer,
 )
 from .services import (
     PaymentError,
@@ -23,6 +24,7 @@ from .services import (
     get_payment_status,
     get_topup_purchase_status,
     handle_webhook_event,
+    verify_checkout,
     verify_webhook_signature,
 )
 
@@ -34,6 +36,8 @@ PAYMENT_ERROR_STATUS_MAP = {
     "pack_not_found": status.HTTP_404_NOT_FOUND,
     "topup_purchase_not_found": status.HTTP_404_NOT_FOUND,
     "already_subscribed": status.HTTP_409_CONFLICT,
+    "order_already_paid": status.HTTP_409_CONFLICT,
+    "payment_in_progress": status.HTTP_409_CONFLICT,
     "no_active_subscription": status.HTTP_409_CONFLICT,
     "topup_not_needed": status.HTTP_409_CONFLICT,
     "voice_not_available": status.HTTP_409_CONFLICT,
@@ -42,6 +46,7 @@ PAYMENT_ERROR_STATUS_MAP = {
     "payments_not_configured": status.HTTP_503_SERVICE_UNAVAILABLE,
     "gateway_error": status.HTTP_502_BAD_GATEWAY,
     "amount_mismatch": status.HTTP_409_CONFLICT,
+    "invalid_signature": status.HTTP_400_BAD_REQUEST,
 }
 
 
@@ -56,12 +61,19 @@ def _payment_error_response(error: PaymentError, field: str) -> Response:
     )
 
 
-def _frontend_url() -> str:
-    return settings.FRONTEND_URL.rstrip("/")
+def _invalid_request(serializer) -> Response:
+    return Response(
+        {"success": False, "message": "Invalid request.", "errors": serializer.errors},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
 
 
 class CreateCheckoutSessionView(APIView):
-    """Create a Cashfree order for purchasing a PAID membership plan."""
+    """Create (or reuse) a Razorpay order for a PAID membership plan.
+
+    Returns what Razorpay Checkout needs: order id, amount in paise,
+    currency, the PUBLIC key id and the mode (test/live).
+    """
 
     permission_classes = [IsAuthenticated]
 
@@ -69,18 +81,12 @@ class CreateCheckoutSessionView(APIView):
         serializer = CreateCheckoutSessionSerializer(data=request.data)
 
         if not serializer.is_valid():
-            return Response(
-                {"success": False, "message": "Invalid request.", "errors": serializer.errors},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        frontend_url = _frontend_url()
+            return _invalid_request(serializer)
 
         try:
-            payment, checkout = create_checkout_session(
+            _payment, checkout = create_checkout_session(
                 user=request.user,
                 plan_slug=serializer.validated_data["plan_slug"],
-                return_url=f"{frontend_url}/payment/success?session_id={{order_id}}",
             )
         except PaymentError as error:
             return _payment_error_response(error, "plan_slug")
@@ -96,7 +102,7 @@ class CreateCheckoutSessionView(APIView):
 
 
 class PaymentStatusView(APIView):
-    """Status of a plan payment after returning from Cashfree checkout."""
+    """Status of a plan payment; unfinished orders are checked with Razorpay."""
 
     permission_classes = [IsAuthenticated]
 
@@ -116,25 +122,66 @@ class PaymentStatusView(APIView):
         )
 
 
-class CashfreeWebhookView(APIView):
-    """Receive and verify Cashfree webhooks.
+class VerifyCheckoutView(APIView):
+    """Razorpay Checkout's success result, sent on by the browser.
 
-    The TRUSTED confirmation path for payment success: the browser redirect
-    after checkout only shows a "processing" screen. The signature is checked
-    over the RAW request body, then the order is re-fetched from Cashfree
-    before anything is activated.
+    The signature is checked, then the order is re-fetched from Razorpay
+    and settled; the browser's word alone never activates anything.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = VerifyCheckoutSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return _invalid_request(serializer)
+
+        data = serializer.validated_data
+
+        try:
+            record, kind, gateway_state = verify_checkout(
+                request.user,
+                data["razorpay_order_id"],
+                data["razorpay_payment_id"],
+                data["razorpay_signature"],
+            )
+        except PaymentError as error:
+            return _payment_error_response(error, "razorpay_signature")
+
+        return Response(
+            {
+                "success": True,
+                "message": "Payment checked successfully.",
+                "data": {
+                    "order_id": record.provider_order_id,
+                    "kind": kind,
+                    "status": record.status,
+                    "gateway_state": gateway_state,
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class RazorpayWebhookView(APIView):
+    """Receive and verify Razorpay webhooks.
+
+    The signature (X-Razorpay-Signature) is checked over the RAW request
+    body with the webhook secret, then the order is re-fetched from
+    Razorpay before anything is settled.
 
     Answers 200 when the event was understood or can be ignored, 400 for a
-    bad signature, and 5xx when Cashfree could not be reached so that
-    Cashfree retries the delivery later.
+    bad signature, and 503 when Razorpay could not be reached so that
+    Razorpay retries the delivery later.
     """
 
     permission_classes = [AllowAny]
     authentication_classes: list = []
 
     def post(self, request):
-        if not getattr(settings, "CASHFREE_SECRET_KEY", ""):
-            logger.error("CASHFREE_SECRET_KEY is not configured.")
+        if not getattr(settings, "RAZORPAY_WEBHOOK_SECRET", ""):
+            logger.error("RAZORPAY_WEBHOOK_SECRET is not configured.")
 
             return Response(
                 {"success": False, "message": "Webhook is not configured."},
@@ -143,12 +190,8 @@ class CashfreeWebhookView(APIView):
 
         raw_body = request.body
 
-        if not verify_webhook_signature(
-            raw_body,
-            request.META.get("HTTP_X_WEBHOOK_TIMESTAMP", ""),
-            request.META.get("HTTP_X_WEBHOOK_SIGNATURE", ""),
-        ):
-            logger.warning("Cashfree webhook signature verification failed.")
+        if not verify_webhook_signature(raw_body, request.META.get("HTTP_X_RAZORPAY_SIGNATURE", "")):
+            logger.warning("Razorpay webhook signature verification failed.")
 
             return Response(
                 {"success": False, "message": "Invalid webhook signature."},
@@ -166,27 +209,31 @@ class CashfreeWebhookView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        logger.info("Cashfree webhook received: %s", payload.get("type"))
+        logger.info(
+            "Razorpay webhook received: %s (event id %s)",
+            payload.get("event"),
+            request.META.get("HTTP_X_RAZORPAY_EVENT_ID", "-")[:64],
+        )
 
         try:
             handle_webhook_event(payload)
         except PaymentError as error:
             if error.code == "gateway_error":
-                # Let Cashfree retry later.
+                # Let Razorpay retry later.
                 return Response(
                     {"success": False, "message": "Please retry."},
                     status=status.HTTP_503_SERVICE_UNAVAILABLE,
                 )
 
-            # A problem on our side that a retry cannot fix (e.g. amount
-            # mismatch): logged, and not retried forever.
-            logger.error("Cashfree webhook not applied (%s): %s", error.code, error.message)
+            # A problem a retry cannot fix (e.g. amount mismatch): logged,
+            # and not retried forever.
+            logger.error("Razorpay webhook not applied (%s): %s", error.code, error.message)
 
         return Response({"success": True}, status=status.HTTP_200_OK)
 
 
 class CreateTopupCheckoutSessionView(APIView):
-    """Create a Cashfree order for purchasing a TopupPack."""
+    """Create (or reuse) a Razorpay order for a TopupPack."""
 
     permission_classes = [IsAuthenticated]
 
@@ -194,18 +241,12 @@ class CreateTopupCheckoutSessionView(APIView):
         serializer = CreateTopupCheckoutSessionSerializer(data=request.data)
 
         if not serializer.is_valid():
-            return Response(
-                {"success": False, "message": "Invalid request.", "errors": serializer.errors},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        frontend_url = _frontend_url()
+            return _invalid_request(serializer)
 
         try:
-            purchase, checkout = create_topup_checkout_session(
+            _purchase, checkout = create_topup_checkout_session(
                 user=request.user,
                 pack_id=serializer.validated_data["pack_id"],
-                return_url=f"{frontend_url}/payment/topup-success?session_id={{order_id}}",
             )
         except PaymentError as error:
             return _payment_error_response(error, "pack_id")
@@ -221,7 +262,7 @@ class CreateTopupCheckoutSessionView(APIView):
 
 
 class TopupPurchaseStatusView(APIView):
-    """Status of a topup purchase after returning from Cashfree checkout."""
+    """Status of a topup purchase; unfinished orders are checked with Razorpay."""
 
     permission_classes = [IsAuthenticated]
 

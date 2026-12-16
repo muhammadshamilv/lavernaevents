@@ -55,7 +55,11 @@ export default function PaymentTopupSuccess() {
       <PaymentStatusCard
         tone="failed"
         title="Payment not completed"
-        message="The payment was cancelled or didn't go through, so nothing was charged. You can try again whenever you're ready."
+        message={
+          purchase.gateway_state === "unpaid"
+            ? "The payment was cancelled or didn't go through, so nothing was charged. You can try again whenever you're ready."
+            : "The payment didn't complete. If money was taken, your credits are added automatically within a few minutes."
+        }
         actions={<PaymentLink to="/portal/billing" primary>Back to billing</PaymentLink>}
       />
     );

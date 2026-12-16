@@ -31,7 +31,7 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Payments",
     paragraphs: [
-      "Payments are processed by Cashfree Payments, a licensed payment gateway, using UPI, cards and net banking. We never see or store your card, UPI PIN or bank details. Your plan or topup is activated after Cashfree confirms the payment. If a payment is debited but the plan is not activated, see our Refunds & Cancellations page.",
+      "Payments are processed by Razorpay, a licensed payment gateway, using UPI, cards and net banking. We never see or store your card, UPI PIN or bank details. Your plan or topup is activated after Razorpay confirms the payment. If a payment is debited but the plan is not activated, see our Refunds & Cancellations page.",
     ],
   },
   {

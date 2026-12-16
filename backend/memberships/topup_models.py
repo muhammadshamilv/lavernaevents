@@ -2,7 +2,7 @@
 
 A TopupPack is an admin-defined, fixed-price bundle of extra invitations
 or voice calls an organizer can buy on top of their plan's own allowance,
-paid via Stripe (same Checkout flow as a plan subscription - see
+paid through Razorpay (the same checkout flow as a plan purchase - see
 payments/services.py's create_topup_checkout_session). A TopupPurchase
 records one paid purchase and is what actually raises the organizer's
 effective quota (via Subscription.invitations_topup /
@@ -15,7 +15,7 @@ organizer's OWN allowance. Actually sending still checks and decrements
 the platform pool for that channel, same as every other send.
 """
 
-from common.models import TimeStampedModel
+from common.models import PaymentProvider, TimeStampedModel
 from django.db import models
 
 
@@ -66,8 +66,8 @@ class TopupPack(TimeStampedModel):
 class TopupPurchase(TimeStampedModel):
     """A single paid purchase of a TopupPack by an organizer.
 
-    Mirrors payments.Payment's CREATED -> PAID lifecycle (its own Stripe
-    Checkout Session, confirmed via the same webhook pattern), kept as a
+    Mirrors payments.Payment's CREATED -> PAID lifecycle (its own Razorpay
+    order, confirmed through the same verify/webhook/status path), kept as a
     separate model rather than overloading Payment because Payment is
     tightly coupled to MembershipPlan (plan=ForeignKey, non-nullable) and
     to create_active_subscription() - a topup purchase activates very
@@ -93,13 +93,28 @@ class TopupPurchase(TimeStampedModel):
         related_name="purchases",
     )
 
-    stripe_checkout_session_id = models.CharField(
+    provider = models.CharField(
+        max_length=20,
+        choices=PaymentProvider.choices,
+        default=PaymentProvider.RAZORPAY,
+    )
+
+    # The gateway's ORDER id (unique). Cashfree-era rows keep their Cashfree id.
+    provider_order_id = models.CharField(
         max_length=200,
         unique=True,
     )
 
-    stripe_payment_intent_id = models.CharField(
+    # The gateway's id of the captured payment, set when the order is settled.
+    provider_payment_id = models.CharField(
         max_length=200,
+        blank=True,
+    )
+
+    # Why the last attempt failed (from the gateway), for support. A failed
+    # attempt does not end the order: the customer may retry on it.
+    last_failure_reason = models.CharField(
+        max_length=255,
         blank=True,
     )
 

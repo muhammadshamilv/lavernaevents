@@ -1,5 +1,9 @@
 export type PaymentStatus = "CREATED" | "PAID" | "FAILED";
 
+// What Razorpay itself says about an order (backend payments/serializers.py).
+// Only "unpaid" means the server confirmed nothing was charged.
+export type GatewayState = "paid" | "pending" | "unpaid" | "unknown";
+
 export interface Payment {
   id: number;
   plan_name: string;
@@ -7,14 +11,38 @@ export interface Payment {
   amount: string;
   currency: string;
   status: PaymentStatus;
+  gateway_state: GatewayState;
   created_at: string;
 }
 
-// Returned when a Cashfree order is created; passed to startCashfreeCheckout().
-export interface CreateCheckoutSessionResponse {
+// Returned when a Razorpay order is created (or reused); passed to
+// startRazorpayCheckout(). Only the PUBLIC key id, never a secret.
+export interface CheckoutInfo {
   order_id: string;
-  payment_session_id: string;
-  cashfree_mode: "sandbox" | "production";
+  kind: "PLAN" | "TOPUP";
+  amount: number; // paise
+  currency: string;
+  key_id: string;
+  mode: "test" | "live";
+  name: string;
+  description: string;
+  prefill: { name?: string; email?: string; contact?: string };
+}
+
+export type CreateCheckoutSessionResponse = CheckoutInfo;
+
+// The three fields Razorpay Checkout gives its success handler.
+export interface VerifyCheckoutPayload {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export interface VerifyCheckoutResult {
+  order_id: string;
+  kind: "PLAN" | "TOPUP";
+  status: PaymentStatus;
+  gateway_state: GatewayState;
 }
 
 // ---------------------------------------------------------------------------
@@ -32,15 +60,12 @@ export interface TopupPurchase {
   order_id: string;
   amount: string;
   status: PaymentStatus;
+  gateway_state: GatewayState;
   created_at: string;
 }
 
 // CreateTopupCheckoutSessionView returns the same shape as the plan checkout.
-export interface CreateTopupCheckoutSessionResponse {
-  order_id: string;
-  payment_session_id: string;
-  cashfree_mode: "sandbox" | "production";
-}
+export type CreateTopupCheckoutSessionResponse = CheckoutInfo;
 
 // ---------------------------------------------------------------------------
 // Billing history (GET /payments/history/)

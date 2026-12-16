@@ -25,7 +25,7 @@ class DeleteUserWithPaymentsTests(TestCase):
     def _payment(self):
         plan = MembershipPlan.objects.create(name="Basic", slug="basic-t", price=100, duration_days=30)
         return Payment.objects.create(
-            user=self.organizer, plan=plan, stripe_checkout_session_id="order_1", amount=100,
+            user=self.organizer, plan=plan, provider_order_id="order_1", amount=100,
             status=Payment.Status.FAILED,
         )
 
@@ -38,7 +38,7 @@ class DeleteUserWithPaymentsTests(TestCase):
     def test_topup_purchase_protects_the_user(self):
         pack = TopupPack.objects.create(name="Pack", kind="INVITATIONS", quantity=10, price=50)
         TopupPurchase.objects.create(
-            user=self.organizer, pack=pack, stripe_checkout_session_id="order_2", amount=50
+            user=self.organizer, pack=pack, provider_order_id="order_2", amount=50
         )
 
         with self.assertRaises(ProtectedError):

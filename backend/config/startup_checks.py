@@ -26,3 +26,43 @@ def check_production_env(*, debug: bool, bucket: str, proxy_secret: str, proxy_c
 
     if problems:
         raise ImproperlyConfigured("Production settings are incomplete. " + " ".join(problems))
+
+
+RAZORPAY_KEY_PREFIXES = ("rzp_test_", "rzp_live_")
+
+
+def check_payments_env(
+    *, debug: bool, enabled: bool, key_id: str, key_secret: str, webhook_secret: str
+) -> None:
+    """With DEBUG off and payments on, the three Razorpay variables must be set.
+
+    The message names the missing variables only, never a value.
+    """
+
+    if debug or not enabled:
+        return
+
+    missing = [
+        name
+        for name, value in (
+            ("RAZORPAY_KEY_ID", key_id),
+            ("RAZORPAY_KEY_SECRET", key_secret),
+            ("RAZORPAY_WEBHOOK_SECRET", webhook_secret),
+        )
+        if not (value or "").strip()
+    ]
+
+    problems = []
+
+    if missing:
+        problems.append("Missing: " + ", ".join(missing) + ".")
+
+    if "RAZORPAY_KEY_ID" not in missing and not key_id.strip().startswith(RAZORPAY_KEY_PREFIXES):
+        problems.append("RAZORPAY_KEY_ID must start with rzp_test_ or rzp_live_.")
+
+    if problems:
+        raise ImproperlyConfigured(
+            "Online payments are on (PAYMENTS_ENABLED) but not configured. "
+            + " ".join(problems)
+            + " Set them, or set PAYMENTS_ENABLED=False."
+        )

@@ -1,9 +1,9 @@
-from common.models import TimeStampedModel
+from common.models import PaymentProvider, TimeStampedModel
 from django.db import models
 
 
 class Payment(TimeStampedModel):
-    """Tracks an online (Cashfree) payment attempt for a membership plan purchase."""
+    """One online payment order (Razorpay) for a membership plan purchase."""
 
     class Status(models.TextChoices):
         CREATED = "CREATED", "Created"
@@ -23,13 +23,28 @@ class Payment(TimeStampedModel):
         related_name="payments",
     )
 
-    stripe_checkout_session_id = models.CharField(
+    provider = models.CharField(
+        max_length=20,
+        choices=PaymentProvider.choices,
+        default=PaymentProvider.RAZORPAY,
+    )
+
+    # The gateway's ORDER id (unique). Cashfree-era rows keep their Cashfree id.
+    provider_order_id = models.CharField(
         max_length=200,
         unique=True,
     )
 
-    stripe_payment_intent_id = models.CharField(
+    # The gateway's id of the captured payment, set when the order is settled.
+    provider_payment_id = models.CharField(
         max_length=200,
+        blank=True,
+    )
+
+    # Why the last attempt failed (from the gateway), for support. A failed
+    # attempt does not end the order: the customer may retry on it.
+    last_failure_reason = models.CharField(
+        max_length=255,
         blank=True,
     )
 

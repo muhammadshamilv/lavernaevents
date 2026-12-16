@@ -6,6 +6,8 @@ import type {
   Payment,
   PaymentHistoryItem,
   TopupPurchase,
+  VerifyCheckoutPayload,
+  VerifyCheckoutResult,
 } from "@/types/payment.types";
 
 export async function createCheckoutSession(
@@ -45,6 +47,15 @@ export async function getTopupPurchaseStatus(sessionId: string): Promise<TopupPu
 export async function getPaymentHistory(): Promise<PaymentHistoryItem[]> {
   const { data } = await apiClient.get<ApiResponse<PaymentHistoryItem[]>>(
     "/payments/history/"
+  );
+  return data.data;
+}
+
+/** Razorpay Checkout's success result; the server checks it and settles. */
+export async function verifyCheckout(payload: VerifyCheckoutPayload): Promise<VerifyCheckoutResult> {
+  const { data } = await apiClient.post<ApiResponse<VerifyCheckoutResult>>(
+    "/payments/verify/",
+    payload
   );
   return data.data;
 }

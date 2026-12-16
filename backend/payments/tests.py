@@ -1,504 +1,1186 @@
 # backend/payments/tests.py
-"""Cashfree payment flow tests. No real Cashfree call and no real money:
-every network call goes through a patched ``_cashfree_request``.
+"""Razorpay payment flow tests. No real Razorpay call and no real money:
+``razorpay.Client`` is replaced by ``FakeRazorpay`` (an in-memory gateway);
+signatures are checked by the real SDK utility.
 
-Run:  python manage.py test payments
+Run:  python manage.py test payments --settings=config.test_settings
 """
 
-import base64
 import hashlib
 import hmac
+import io
 import json
 from datetime import timedelta
 from decimal import Decimal
 from unittest import mock
 
+import requests
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from razorpay.errors import BadRequestError, SignatureVerificationError
+from razorpay.utility.utility import Utility
 from rest_framework.test import APIClient
 
+from common.models import PaymentProvider
 from memberships.models import MembershipPlan, Subscription
 from memberships.topup_models import TopupPack, TopupPurchase
 
 from . import services
 from .models import Payment
-from .services import PaymentError
 
-SECRET = "test-secret-key"
+KEY_ID = "rzp_test_unit123"
+KEY_SECRET = "unit-key-secret"
+WEBHOOK_SECRET = "unit-webhook-secret"
 
 
-def _sign(body: bytes, timestamp: str = "1700000000000") -> str:
-    digest = hmac.new(SECRET.encode(), timestamp.encode() + body, hashlib.sha256).digest()
-    return base64.b64encode(digest).decode()
+def sign_checkout(order_id: str, payment_id: str, secret: str = KEY_SECRET) -> str:
+    return hmac.new(secret.encode(), f"{order_id}|{payment_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def sign_webhook(body: bytes, secret: str = WEBHOOK_SECRET) -> str:
+    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+class FakeRazorpay:
+    """An in-memory Razorpay: orders, their payments, and a call log."""
+
+    def __init__(self):
+        self.orders = {}
+        self.payments = {}
+        self.calls = []
+        self.down = False  # True -> every call fails like a network error
+
+    # -- what razorpay.Client(auth=...) returns --------------------------
+    def client(self, auth=None, **options):
+        gateway = self
+
+        class _Orders:
+            def create(self, data, timeout=None):
+                gateway._call("create", data)
+                order_id = f"order_{len(gateway.orders) + 1:04d}"
+                gateway.orders[order_id] = {
+                    "id": order_id,
+                    "entity": "order",
+                    "amount": data["amount"],
+                    "currency": data["currency"],
+                    "receipt": data["receipt"],
+                    "notes": data["notes"],
+                    "status": "created",
+                }
+                return dict(gateway.orders[order_id])
+
+            def fetch(self, order_id, timeout=None):
+                gateway._call("fetch", order_id)
+                if order_id not in gateway.orders:
+                    raise BadRequestError("The id provided does not exist")
+                return dict(gateway.orders[order_id])
+
+            def payments(self, order_id, timeout=None):
+                gateway._call("payments", order_id)
+                items = [dict(p) for p in gateway.payments.get(order_id, [])]
+                return {"entity": "collection", "count": len(items), "items": items}
+
+        class _Client:
+            def __init__(self):
+                self.auth = auth
+                self.order = _Orders()
+                self.utility = Utility(self)
+
+        return _Client()
+
+    def _call(self, name, arg):
+        self.calls.append((name, arg))
+        if self.down:
+            raise requests.ConnectionError("gateway unreachable")
+
+    def call_names(self):
+        return [name for name, _ in self.calls]
+
+    # -- what a customer does on the checkout ---------------------------
+    def pay(self, order_id, status="captured", amount=None, currency="INR"):
+        order = self.orders[order_id]
+        payment = {
+            "id": f"pay_{sum(len(v) for v in self.payments.values()) + 1:04d}",
+            "entity": "payment",
+            "order_id": order_id,
+            "status": status,
+            "amount": order["amount"] if amount is None else amount,
+            "currency": currency,
+        }
+        self.payments.setdefault(order_id, []).append(payment)
+        order["status"] = "paid" if status == "captured" else "attempted"
+        return payment
 
 
 @override_settings(
-    CASHFREE_APP_ID="test-app-id",
-    CASHFREE_SECRET_KEY=SECRET,
-    CASHFREE_ENV="sandbox",
-    FRONTEND_URL="https://app.example.com",
-    PUBLIC_BACKEND_URL="https://api.example.com",
+    RAZORPAY_KEY_ID=KEY_ID,
+    RAZORPAY_KEY_SECRET=KEY_SECRET,
+    RAZORPAY_WEBHOOK_SECRET=WEBHOOK_SECRET,
+    PAYMENTS_ENABLED=True,
 )
-class CashfreeTestBase(TestCase):
+class RazorpayTestBase(TestCase):
     def setUp(self):
-        self.user = get_user_model().objects.create_user(
-            mobile_number="9000000051",
-            password="Strong@Pass91",
-            full_name="Org One",
-            email="org51@example.com",
-        )
-        # Only verified organizer accounts may buy (see check_can_purchase).
-        self.user.role = "ORGANIZER"
-        self.user.is_verified = True
-        self.user.save()
+        cache.clear()  # throttle counters
+        self.user = self.make_organizer("9000000051", "org51@example.com")
         self.plan = MembershipPlan.objects.create(
-            name="Gold", slug="gold", price=Decimal("999.00"), total_invitations=100, voice_call_limit=10
+            name="Gold", slug="gold", price=Decimal("999.00"), duration_days=30,
+            total_invitations=100, voice_call_limit=10,
         )
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
-    def fake_cashfree(self, order_status="PAID", amount="999.00", payments=None):
-        """A stand-in for ``_cashfree_request`` that records every call."""
-
-        calls = []
-
-        def fake(method, path, payload=None):
-            calls.append((method, path, payload))
-
-            if method == "POST" and path == "/orders":
-                return {"order_id": payload["order_id"], "payment_session_id": "session_abc"}
-
-            if method == "GET" and path.endswith("/payments"):
-                return payments if payments is not None else [
-                    {"payment_status": "FAILED", "cf_payment_id": 1},
-                    {"payment_status": "SUCCESS", "cf_payment_id": 777},
-                ]
-
-            if method == "GET":
-                return {
-                    "order_id": path.rsplit("/", 1)[-1],
-                    "order_status": order_status,
-                    "order_amount": amount,
-                    "order_currency": "INR",
-                }
-
-            raise AssertionError(f"unexpected call {method} {path}")
-
-        patcher = mock.patch.object(services, "_cashfree_request", side_effect=fake)
+        self.gateway = FakeRazorpay()
+        patcher = mock.patch.object(services.razorpay, "Client", side_effect=self.gateway.client)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-        return calls
+    @staticmethod
+    def make_organizer(mobile, email):
+        user = get_user_model().objects.create_user(
+            mobile_number=mobile, password="Strong@Pass91", full_name="Org One", email=email,
+        )
+        # Only verified organizer accounts may buy (see check_can_purchase).
+        user.role = "ORGANIZER"
+        user.is_verified = True
+        user.save()
+        return user
 
-    def start_plan_payment(self):
-        self.fake_cashfree(order_status="ACTIVE")
-        response = self.client.post(
-            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+    def create_plan_order(self, slug="gold", client=None):
+        response = (client or self.client).post(
+            "/api/payments/create-checkout-session/", {"plan_slug": slug}, format="json"
         )
         self.assertEqual(response.status_code, 201, response.content)
         return response.json()["data"]["order_id"]
 
+    def status_of(self, order_id):
+        response = self.client.get(f"/api/payments/status/{order_id}/")
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["data"]
 
-class CreateOrderTests(CashfreeTestBase):
-    def test_creates_order_and_returns_checkout_info(self):
-        calls = self.fake_cashfree(order_status="ACTIVE")
+    def active_subscriptions(self, user=None):
+        return Subscription.objects.filter(user=user or self.user, status=Subscription.Status.ACTIVE)
+
+
+# ---------------------------------------------------------------------
+# Creating orders
+# ---------------------------------------------------------------------
+
+class CreateOrderTests(RazorpayTestBase):
+    def test_creates_order_in_paise_and_returns_checkout_info(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 201, response.content)
+        data = response.json()["data"]
+        self.assertEqual(data["amount"], 99900)
+        self.assertEqual(data["currency"], "INR")
+        self.assertEqual(data["key_id"], KEY_ID)
+        self.assertEqual(data["mode"], "test")
+        self.assertEqual(data["kind"], "PLAN")
+        self.assertEqual(data["prefill"]["contact"], "+919000000051")
+
+        sent = self.gateway.calls[0][1]
+        self.assertEqual(sent["amount"], 99900)
+        self.assertEqual(sent["currency"], "INR")
+        self.assertTrue(sent["receipt"].startswith("plan_"))
+        self.assertLessEqual(len(sent["receipt"]), 40)
+        self.assertEqual(sent["notes"], {"user_id": str(self.user.pk), "kind": "PLAN", "plan_slug": "gold"})
+        self.assertEqual(sent["payment"]["capture"], "automatic")
+
+        payment = Payment.objects.get()
+        self.assertEqual(payment.provider_order_id, data["order_id"])
+        self.assertEqual(payment.provider, PaymentProvider.RAZORPAY)
+        self.assertEqual(payment.status, Payment.Status.CREATED)
+        self.assertEqual(payment.amount, Decimal("999.00"))
+
+    def test_client_cannot_choose_the_amount(self):
+        self.client.post(
+            "/api/payments/create-checkout-session/",
+            {"plan_slug": "gold", "amount": 1, "price": "1.00"},
+            format="json",
+        )
+
+        self.assertEqual(self.gateway.calls[0][1]["amount"], 99900)
+
+    def test_response_never_contains_a_secret(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertNotIn(KEY_SECRET.encode(), response.content)
+        self.assertNotIn(WEBHOOK_SECRET.encode(), response.content)
+
+    def test_paise_conversion_is_exact(self):
+        self.assertEqual(services.to_paise(Decimal("0.29")), 29)
+        self.assertEqual(services.to_paise("1234.56"), 123456)
+        self.assertEqual(services.to_paise(Decimal("100")), 10000)
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_live_unit123")
+    def test_live_key_reports_live_mode(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.json()["data"]["mode"], "live")
+
+    @override_settings(RAZORPAY_KEY_ID="key_unit123")
+    def test_unknown_key_prefix_is_503_and_calls_nothing(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.gateway.calls, [])
+        self.assertFalse(Payment.objects.exists())
+
+    @override_settings(RAZORPAY_KEY_SECRET="")
+    def test_missing_secret_is_503(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 503)
+
+    @override_settings(PAYMENTS_ENABLED=False)
+    def test_payments_switched_off_is_503(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.gateway.calls, [])
+
+    def test_free_plan_is_refused(self):
+        MembershipPlan.objects.create(name="Free", slug="free", price=Decimal("0"))
+
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "free"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.gateway.calls, [])
+
+    def test_unknown_plan_is_404(self):
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "nope"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_gateway_failure_is_502_and_stores_nothing(self):
+        self.gateway.down = True
 
         response = self.client.post(
             "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
         )
 
-        self.assertEqual(response.status_code, 201)
-        data = response.json()["data"]
-        self.assertEqual(data["payment_session_id"], "session_abc")
-        self.assertEqual(data["cashfree_mode"], "sandbox")
-        self.assertTrue(data["order_id"].startswith("PLAN_"))
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(Payment.objects.exists())
 
-        method, path, payload = calls[0]
-        self.assertEqual((method, path), ("POST", "/orders"))
-        self.assertEqual(payload["order_amount"], 999.0)
-        self.assertEqual(payload["order_currency"], "INR")
-        self.assertEqual(payload["customer_details"]["customer_phone"], "9000000051")
-        self.assertEqual(
-            payload["order_meta"]["return_url"],
-            f"https://app.example.com/payment/success?session_id={data['order_id']}",
-        )
-        self.assertEqual(
-            payload["order_meta"]["notify_url"], "https://api.example.com/api/payments/webhook/"
-        )
-
-        payment = Payment.objects.get(stripe_checkout_session_id=data["order_id"])
-        self.assertEqual(payment.status, Payment.Status.CREATED)
-        self.assertEqual(payment.amount, Decimal("999.00"))
-
-    def test_session_id_is_passed_on_unchanged(self):
-        def fake(method, path, payload=None):
-            return {"order_id": payload["order_id"], "payment_session_id": "session_xyzpaymentpayment"}
-
-        with mock.patch.object(services, "_cashfree_request", side_effect=fake):
-            response = self.client.post(
-                "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
-            )
-
-        self.assertEqual(response.json()["data"]["payment_session_id"], "session_xyzpaymentpayment")
-
-    @override_settings(CASHFREE_SEND_NOTIFY_URL=False)
-    def test_notify_url_can_be_switched_off(self):
-        calls = self.fake_cashfree(order_status="ACTIVE")
-        self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json")
-        self.assertNotIn("notify_url", calls[0][2]["order_meta"])
-
-    @override_settings(PUBLIC_BACKEND_URL="http://localhost:8000")
-    def test_notify_url_skipped_on_local_http(self):
-        calls = self.fake_cashfree(order_status="ACTIVE")
-        self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json")
-        self.assertNotIn("notify_url", calls[0][2]["order_meta"])
-
-    def test_free_plan_is_refused(self):
-        MembershipPlan.objects.create(name="Free", slug="free", price=0)
-        self.fake_cashfree()
-        response = self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "free"}, format="json")
-        self.assertEqual(response.status_code, 400)
-
-    def test_unknown_plan_is_404(self):
-        self.fake_cashfree()
-        response = self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "nope"}, format="json")
-        self.assertEqual(response.status_code, 404)
-
-    @override_settings(CASHFREE_SECRET_KEY="")
-    def test_not_configured_is_503(self):
-        response = self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json")
-        self.assertEqual(response.status_code, 503)
-
-    def test_gateway_failure_is_502_and_stores_nothing(self):
+    def test_unexpected_create_reply_is_502(self):
         with mock.patch.object(
-            services, "_cashfree_request", side_effect=PaymentError("down", code="gateway_error")
+            services, "_gateway_call", return_value={"id": "order_x", "amount": 1, "currency": "INR"}
         ):
             response = self.client.post(
                 "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
             )
-        self.assertEqual(response.status_code, 502)
-        self.assertEqual(Payment.objects.count(), 0)
 
-    def test_short_mobile_number_is_refused(self):
-        self.user.mobile_number = "123"
-        self.user.save()
-        self.fake_cashfree()
-        response = self.client.post("/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json")
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(Payment.objects.exists())
+
+    def test_already_on_this_plan_is_409(self):
+        Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            expires_at=timezone.now() + timedelta(days=5),
+        )
+
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 409)
 
     def test_requires_login(self):
-        response = APIClient().post("/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json")
-        self.assertIn(response.status_code, (401, 403))
-
-
-class StatusTests(CashfreeTestBase):
-    def test_paid_order_activates_plan_once(self):
-        order_id = self.start_plan_payment()
-        calls = self.fake_cashfree(order_status="PAID")
-
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            first = self.client.get(f"/api/payments/status/{order_id}/")
-            second = self.client.get(f"/api/payments/status/{order_id}/")
-
-        self.assertEqual(first.json()["data"]["status"], "PAID")
-        self.assertEqual(first.json()["data"]["order_id"], order_id)
-        self.assertEqual(second.json()["data"]["status"], "PAID")
-        activate.assert_called_once()
-        self.assertEqual(Payment.objects.get().stripe_payment_intent_id, "777")
-        # second poll must not ask Cashfree again
-        self.assertEqual(len([c for c in calls if c[1] == f"/orders/{order_id}"]), 1)
-
-    def test_still_active_order_stays_created(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="ACTIVE")
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "CREATED")
-        activate.assert_not_called()
-
-    def test_expired_order_becomes_failed(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="EXPIRED")
-        response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "FAILED")
-
-    def test_cancelled_checkout_becomes_failed(self):
-        order_id = self.start_plan_payment()
-        # Cancel: the order stays ACTIVE and no attempt was made / it was dropped.
-        self.fake_cashfree(order_status="ACTIVE", payments=[])
-        response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "FAILED")
-
-    def test_dropped_attempt_becomes_failed(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(
-            order_status="ACTIVE",
-            payments=[{"payment_status": "USER_DROPPED", "cf_payment_id": 5}],
+        response = APIClient().post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
         )
-        response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "FAILED")
 
-    def test_pending_attempt_keeps_waiting(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(
-            order_status="ACTIVE",
-            payments=[{"payment_status": "PENDING", "cf_payment_id": 6}],
+        self.assertEqual(response.status_code, 401)
+
+    def test_non_organizer_is_403(self):
+        self.user.role = "GUEST"
+        self.user.save()
+
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
         )
-        response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "CREATED")
 
-    def test_order_paid_after_cancel_is_still_activated(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="ACTIVE", payments=[])
-        self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(Payment.objects.get().status, Payment.Status.FAILED)
+        self.assertEqual(response.status_code, 403)
 
-        self.fake_cashfree(order_status="PAID")
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            services.settle_order(services._fetch_order(order_id), "777")
+
+class OneOpenOrderTests(RazorpayTestBase):
+    """M1: never two open orders for the same plan / pack."""
+
+    def test_second_click_reuses_the_open_order(self):
+        first = self.create_plan_order()
+        second = self.create_plan_order()
+
+        self.assertEqual(first, second)
+        self.assertEqual(self.gateway.call_names().count("create"), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_changed_price_closes_the_open_order_and_makes_a_new_one(self):
+        first = self.create_plan_order()
+        self.plan.price = Decimal("1299.00")
+        self.plan.save()
+
+        second = self.create_plan_order()
+
+        self.assertNotEqual(first, second)
+        old = Payment.objects.get(provider_order_id=first)
+        self.assertEqual(old.status, Payment.Status.FAILED)
+        self.assertIn("price changed", old.last_failure_reason)
+        self.assertEqual(Payment.objects.get(provider_order_id=second).amount, Decimal("1299.00"))
+        self.assertEqual(self.gateway.orders[second]["amount"], 129900)
+
+    def test_open_order_paid_meanwhile_is_settled_not_charged_again(self):
+        first = self.create_plan_order()
+        self.gateway.pay(first)
+
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 409)
         self.assertEqual(Payment.objects.get().status, Payment.Status.PAID)
-        activate.assert_called_once()
+        self.assertEqual(self.active_subscriptions().count(), 1)
+        self.assertEqual(self.gateway.call_names().count("create"), 1)
 
-    def test_wrong_amount_is_never_activated(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="PAID", amount="1.00")
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            response = self.client.get(f"/api/payments/status/{order_id}/")
-        self.assertEqual(response.json()["data"]["status"], "CREATED")
-        activate.assert_not_called()
+    def test_open_order_being_paid_is_409(self):
+        first = self.create_plan_order()
+        self.gateway.pay(first, status="authorized")
 
-    def test_gateway_down_during_poll_does_not_crash(self):
-        order_id = self.start_plan_payment()
-        with mock.patch.object(
-            services, "_cashfree_request", side_effect=PaymentError("down", code="gateway_error")
-        ):
-            response = self.client.get(f"/api/payments/status/{order_id}/")
+        response = self.client.post(
+            "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_day_old_open_order_is_not_reused(self):
+        first = self.create_plan_order()
+        Payment.objects.filter(provider_order_id=first).update(
+            created_at=timezone.now() - timedelta(hours=25)
+        )
+
+        self.assertNotEqual(self.create_plan_order(), first)
+
+    def test_other_users_open_order_is_never_reused(self):
+        other = self.make_organizer("9000000052", "org52@example.com")
+        other_client = APIClient()
+        other_client.force_authenticate(other)
+
+        self.assertNotEqual(self.create_plan_order(), self.create_plan_order(client=other_client))
+
+
+# ---------------------------------------------------------------------
+# Checkout result (verify)
+# ---------------------------------------------------------------------
+
+class VerifyTests(RazorpayTestBase):
+    def verify(self, order_id, payment_id, signature, client=None):
+        return (client or self.client).post(
+            "/api/payments/verify/",
+            {
+                "razorpay_order_id": order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": signature,
+            },
+            format="json",
+        )
+
+    def test_good_signature_settles_after_refetch(self):
+        order_id = self.create_plan_order()
+        paid = self.gateway.pay(order_id)
+
+        response = self.verify(order_id, paid["id"], sign_checkout(order_id, paid["id"]))
+
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()["data"]
+        self.assertEqual((data["kind"], data["status"], data["gateway_state"]), ("PLAN", "PAID", "paid"))
+        payment = Payment.objects.get()
+        self.assertEqual(payment.provider_payment_id, paid["id"])
+        self.assertEqual(self.active_subscriptions().get().plan, self.plan)
+        self.assertIn("fetch", self.gateway.call_names())
+
+    def test_bad_signature_is_400_and_changes_nothing(self):
+        order_id = self.create_plan_order()
+        paid = self.gateway.pay(order_id)
+        calls_before = len(self.gateway.calls)
+
+        response = self.verify(order_id, paid["id"], sign_checkout(order_id, paid["id"], "wrong"))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+        self.assertEqual(len(self.gateway.calls), calls_before)
+
+    def test_tampered_payment_id_is_400(self):
+        order_id = self.create_plan_order()
+        paid = self.gateway.pay(order_id)
+
+        response = self.verify(order_id, "pay_forged", sign_checkout(order_id, paid["id"]))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.active_subscriptions().exists())
+
+    def test_non_ascii_signature_is_400_not_500(self):
+        order_id = self.create_plan_order()
+
+        response = self.verify(order_id, "pay_1", "é" * 64)
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_valid_signature_but_not_captured_is_not_settled(self):
+        # The browser's success claim alone never activates anything.
+        order_id = self.create_plan_order()
+        attempt = self.gateway.pay(order_id, status="authorized")
+
+        response = self.verify(order_id, attempt["id"], sign_checkout(order_id, attempt["id"]))
+
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["data"]["status"], "CREATED")
+        self.assertEqual(response.json()["data"]["gateway_state"], "pending")
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+        self.assertFalse(self.active_subscriptions().exists())
 
     def test_other_users_order_is_404(self):
-        order_id = self.start_plan_payment()
-        other = get_user_model().objects.create_user(
-            mobile_number="9000000052",
-            password="Strong@Pass91",
-            full_name="Org Two",
-            email="org52@example.com",
+        order_id = self.create_plan_order()
+        paid = self.gateway.pay(order_id)
+        other = self.make_organizer("9000000052", "org52@example.com")
+        other_client = APIClient()
+        other_client.force_authenticate(other)
+
+        response = self.verify(order_id, paid["id"], sign_checkout(order_id, paid["id"]), other_client)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+
+    def test_missing_fields_are_400(self):
+        response = self.client.post("/api/payments/verify/", {}, format="json")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_signature_helper_agrees_with_the_sdk(self):
+        signature = sign_checkout("order_1", "pay_1")
+
+        client = FakeRazorpay().client(auth=(KEY_ID, KEY_SECRET))
+        self.assertTrue(client.utility.verify_payment_signature({
+            "razorpay_order_id": "order_1", "razorpay_payment_id": "pay_1", "razorpay_signature": signature,
+        }))
+        with self.assertRaises(SignatureVerificationError):
+            client.utility.verify_payment_signature({
+                "razorpay_order_id": "order_1", "razorpay_payment_id": "pay_2", "razorpay_signature": signature,
+            })
+
+
+# ---------------------------------------------------------------------
+# Status page (and the H1 reconciliation fix)
+# ---------------------------------------------------------------------
+
+class StatusTests(RazorpayTestBase):
+    def test_paid_order_activates_plan_once(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+
+        first = self.status_of(order_id)
+        second = self.status_of(order_id)
+
+        self.assertEqual((first["status"], first["gateway_state"]), ("PAID", "paid"))
+        self.assertEqual(second["status"], "PAID")
+        self.assertEqual(Subscription.objects.filter(user=self.user).count(), 1)
+
+    def test_unpaid_order_stays_created_and_says_unpaid(self):
+        order_id = self.create_plan_order()
+
+        data = self.status_of(order_id)
+
+        self.assertEqual((data["status"], data["gateway_state"]), ("CREATED", "unpaid"))
+
+    def test_only_failed_attempts_is_unpaid_and_order_stays_open(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id, status="failed")
+
+        data = self.status_of(order_id)
+
+        self.assertEqual((data["status"], data["gateway_state"]), ("CREATED", "unpaid"))
+
+    def test_attempt_in_progress_is_pending_never_unpaid(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id, status="authorized")
+
+        self.assertEqual(self.status_of(order_id)["gateway_state"], "pending")
+
+    def test_failed_row_paid_later_is_settled_by_the_poll(self):
+        order_id = self.create_plan_order()
+        Payment.objects.update(status=Payment.Status.FAILED)
+        self.gateway.pay(order_id)
+
+        data = self.status_of(order_id)
+
+        self.assertEqual(data["status"], "PAID")
+        self.assertTrue(self.active_subscriptions().exists())
+
+    def test_week_old_failed_row_is_not_rechecked(self):
+        order_id = self.create_plan_order()
+        Payment.objects.update(
+            status=Payment.Status.FAILED, created_at=timezone.now() - timedelta(days=8)
         )
+        calls_before = len(self.gateway.calls)
+
+        data = self.status_of(order_id)
+
+        self.assertEqual((data["status"], data["gateway_state"]), ("FAILED", "unknown"))
+        self.assertEqual(len(self.gateway.calls), calls_before)
+
+    def test_gateway_down_is_unknown_not_unpaid(self):
+        order_id = self.create_plan_order()
+        self.gateway.down = True
+
+        data = self.status_of(order_id)
+
+        self.assertEqual((data["status"], data["gateway_state"]), ("CREATED", "unknown"))
+
+    def test_wrong_amount_is_never_activated(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id, amount=100)
+        self.gateway.orders[order_id]["amount"] = 100
+
+        data = self.status_of(order_id)
+
+        self.assertEqual((data["status"], data["gateway_state"]), ("CREATED", "unknown"))
+        self.assertFalse(self.active_subscriptions().exists())
+
+    def test_wrong_currency_is_never_activated(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id, currency="USD")
+
+        self.assertEqual(self.status_of(order_id)["status"], "CREATED")
+        self.assertFalse(self.active_subscriptions().exists())
+
+    def test_other_users_order_is_404(self):
+        order_id = self.create_plan_order()
+        other = self.make_organizer("9000000052", "org52@example.com")
         client = APIClient()
         client.force_authenticate(other)
-        self.fake_cashfree(order_status="PAID")
+
         self.assertEqual(client.get(f"/api/payments/status/{order_id}/").status_code, 404)
 
+    def test_cashfree_history_row_is_never_sent_to_razorpay(self):
+        Payment.objects.create(
+            user=self.user, plan=self.plan, provider=PaymentProvider.CASHFREE,
+            provider_order_id="PLAN_cf1", amount=Decimal("999.00"), status=Payment.Status.CREATED,
+        )
 
-class WebhookTests(CashfreeTestBase):
-    def post_webhook(self, payload, signature=None, timestamp="1700000000000"):
-        body = json.dumps(payload).encode()
+        data = self.status_of("PLAN_cf1")
+
+        self.assertEqual(data["gateway_state"], "unknown")
+        self.assertEqual(self.gateway.calls, [])
+
+    def test_paid_row_is_not_rechecked(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+        self.status_of(order_id)
+        calls_before = len(self.gateway.calls)
+
+        self.assertEqual(self.status_of(order_id)["gateway_state"], "paid")
+        self.assertEqual(len(self.gateway.calls), calls_before)
+
+
+class SamePlanSettleTests(RazorpayTestBase):
+    """M1 (b): paying again for the current plan extends it, keeping usage."""
+
+    def test_same_plan_settle_extends_and_keeps_usage(self):
+        current = Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            expires_at=timezone.now() + timedelta(days=10), invitations_used=40,
+        )
+        old_expiry = current.expires_at
+        # A second order for the same plan (e.g. opened before the first
+        # one was paid) that is paid now.
+        order = services._client().order.create(
+            {"amount": 99900, "currency": "INR", "receipt": "plan_x", "notes": {}}
+        )
+        Payment.objects.create(
+            user=self.user, plan=self.plan, provider_order_id=order["id"], amount=Decimal("999.00"),
+        )
+        self.gateway.pay(order["id"])
+
+        self.assertEqual(services.settle_from_gateway(order["id"]), "paid")
+
+        current.refresh_from_db()
+        self.assertEqual(current.status, Subscription.Status.ACTIVE)
+        self.assertEqual(current.expires_at, old_expiry + timedelta(days=30))
+        self.assertEqual(current.invitations_used, 40)
+        self.assertEqual(Subscription.objects.filter(user=self.user).count(), 1)
+
+    def test_different_plan_still_replaces(self):
+        silver = MembershipPlan.objects.create(name="Silver", slug="silver", price=Decimal("499.00"))
+        Subscription.objects.create(
+            user=self.user, plan=silver, status=Subscription.Status.ACTIVE,
+            expires_at=timezone.now() + timedelta(days=10),
+        )
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+
+        self.status_of(order_id)
+
+        self.assertEqual(self.active_subscriptions().get().plan, self.plan)
+
+
+# ---------------------------------------------------------------------
+# Webhook
+# ---------------------------------------------------------------------
+
+class WebhookTests(RazorpayTestBase):
+    def post_webhook(self, payload, signature=None, raw=None):
+        body = raw if raw is not None else json.dumps(payload).encode()
         return APIClient().post(
             "/api/payments/webhook/",
             data=body,
             content_type="application/json",
-            HTTP_X_WEBHOOK_SIGNATURE=signature if signature is not None else _sign(body, timestamp),
-            HTTP_X_WEBHOOK_TIMESTAMP=timestamp,
+            HTTP_X_RAZORPAY_SIGNATURE=signature if signature is not None else sign_webhook(body),
+            HTTP_X_RAZORPAY_EVENT_ID="evt_unit",
         )
 
     @staticmethod
-    def success_event(order_id):
-        return {
-            "type": "PAYMENT_SUCCESS_WEBHOOK",
-            "data": {"order": {"order_id": order_id}, "payment": {"cf_payment_id": 555}},
-        }
+    def captured_event(order_id, payment_id="pay_x", event="payment.captured", amount=99900):
+        payment = {"id": payment_id, "order_id": order_id, "amount": amount, "status": "captured"}
+        payload = {"payment": {"entity": payment}}
+        if event == "order.paid":
+            payload["order"] = {"entity": {"id": order_id, "status": "paid"}}
+        return {"entity": "event", "event": event, "payload": payload}
 
-    def test_valid_signed_success_activates_plan(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="PAID")
+    def test_payment_captured_settles(self):
+        order_id = self.create_plan_order()
+        paid = self.gateway.pay(order_id)
 
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            response = self.post_webhook(self.success_event(order_id))
+        response = self.post_webhook(self.captured_event(order_id, paid["id"]))
 
         self.assertEqual(response.status_code, 200)
-        activate.assert_called_once()
         payment = Payment.objects.get()
         self.assertEqual(payment.status, Payment.Status.PAID)
-        self.assertEqual(payment.stripe_payment_intent_id, "555")
+        self.assertEqual(payment.provider_payment_id, paid["id"])
 
-    def test_repeated_delivery_is_harmless(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="PAID")
+    def test_order_paid_settles(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
 
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            self.post_webhook(self.success_event(order_id))
-            self.post_webhook(self.success_event(order_id))
+        response = self.post_webhook(self.captured_event(order_id, event="order.paid"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.PAID)
+
+    def test_duplicate_delivery_is_harmless(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+
+        with mock.patch.object(
+            services, "activate_or_extend_paid_plan", wraps=services.activate_or_extend_paid_plan
+        ) as activate:
+            self.post_webhook(self.captured_event(order_id))
+            self.post_webhook(self.captured_event(order_id))
+            self.post_webhook(self.captured_event(order_id, event="order.paid"))
 
         activate.assert_called_once()
+        self.assertEqual(Subscription.objects.filter(user=self.user).count(), 1)
 
     def test_bad_signature_is_refused_and_changes_nothing(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="PAID")
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+        body = json.dumps(self.captured_event(order_id)).encode()
 
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            response = self.post_webhook(self.success_event(order_id), signature="AAAA")
+        response = self.post_webhook(None, signature=sign_webhook(body, "wrong"), raw=body)
 
         self.assertEqual(response.status_code, 400)
-        activate.assert_not_called()
         self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
 
-    def test_missing_signature_headers_are_refused(self):
-        response = APIClient().post(
-            "/api/payments/webhook/", data=b"{}", content_type="application/json"
-        )
+    def test_key_secret_is_not_the_webhook_secret(self):
+        order_id = self.create_plan_order()
+        body = json.dumps(self.captured_event(order_id)).encode()
+
+        response = self.post_webhook(None, signature=sign_webhook(body, KEY_SECRET), raw=body)
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_missing_signature_is_refused(self):
+        response = self.post_webhook({"event": "payment.captured"}, signature="")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_non_ascii_signature_is_400_not_500(self):
+        response = self.post_webhook({"event": "payment.captured"}, signature="é" * 64)
+
         self.assertEqual(response.status_code, 400)
 
     def test_tampered_body_is_refused(self):
-        order_id = self.start_plan_payment()
-        good = json.dumps(self.success_event(order_id)).encode()
-        evil = json.dumps(self.success_event(order_id + "x")).encode()
-        response = APIClient().post(
-            "/api/payments/webhook/",
-            data=evil,
-            content_type="application/json",
-            HTTP_X_WEBHOOK_SIGNATURE=_sign(good),
-            HTTP_X_WEBHOOK_TIMESTAMP="1700000000000",
-        )
+        order_id = self.create_plan_order()
+        body = json.dumps(self.captured_event(order_id)).encode()
+        signature = sign_webhook(body)
+        tampered = body.replace(b"99900", b"10000")
+
+        response = self.post_webhook(None, signature=signature, raw=tampered)
+
         self.assertEqual(response.status_code, 400)
 
-    def test_webhook_never_trusts_its_own_amount(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="ACTIVE")  # Cashfree says: not paid
+    def test_webhook_never_trusts_its_own_body(self):
+        # The event claims "captured" but Razorpay itself says unpaid.
+        order_id = self.create_plan_order()
 
-        with mock.patch.object(services, "activate_plan_for_user") as activate:
-            response = self.post_webhook(self.success_event(order_id))
+        response = self.post_webhook(self.captured_event(order_id))
 
-        self.assertEqual(response.status_code, 200)
-        activate.assert_not_called()
-
-    def test_failed_payment_event_does_not_fail_the_order(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="ACTIVE")
-        response = self.post_webhook(
-            {"type": "PAYMENT_FAILED_WEBHOOK", "data": {"order": {"order_id": order_id}}}
-        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+        self.assertFalse(self.active_subscriptions().exists())
+
+    def test_amount_mismatch_is_acknowledged_but_not_settled(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id, amount=500)
+
+        response = self.post_webhook(self.captured_event(order_id, amount=500))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+        self.assertFalse(self.active_subscriptions().exists())
+
+    def test_failed_event_records_reason_and_keeps_order_open(self):
+        order_id = self.create_plan_order()
+        failed = self.gateway.pay(order_id, status="failed")
+        event = {
+            "event": "payment.failed",
+            "payload": {"payment": {"entity": {
+                "id": failed["id"], "order_id": order_id, "status": "failed",
+                "error_description": "Payment was declined by the bank.",
+            }}},
+        }
+
+        self.assertEqual(self.post_webhook(event).status_code, 200)
+        payment = Payment.objects.get()
+        self.assertEqual(payment.status, Payment.Status.CREATED)
+        self.assertEqual(payment.last_failure_reason, "Payment was declined by the bank.")
+
+        # The customer retries on the same order and succeeds.
+        self.gateway.pay(order_id)
+        self.post_webhook(self.captured_event(order_id))
+        self.assertEqual(Payment.objects.get().status, Payment.Status.PAID)
 
     def test_unknown_order_is_acknowledged(self):
-        self.fake_cashfree(order_status="PAID")
-        self.assertEqual(self.post_webhook(self.success_event("PLAN_unknown")).status_code, 200)
+        response = self.post_webhook(self.captured_event("order_unknown"))
 
-    def test_gateway_down_asks_cashfree_to_retry(self):
-        order_id = self.start_plan_payment()
-        with mock.patch.object(
-            services, "_cashfree_request", side_effect=PaymentError("down", code="gateway_error")
-        ):
-            response = self.post_webhook(self.success_event(order_id))
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.gateway.calls, [])
 
-    def test_dotted_signature_variant_is_accepted(self):
-        order_id = self.start_plan_payment()
-        self.fake_cashfree(order_status="PAID")
-        body = json.dumps(self.success_event(order_id)).encode()
-        digest = hmac.new(SECRET.encode(), b"1700000000000." + body, hashlib.sha256).digest()
-        with mock.patch.object(services, "activate_plan_for_user"):
-            response = APIClient().post(
-                "/api/payments/webhook/",
-                data=body,
-                content_type="application/json",
-                HTTP_X_WEBHOOK_SIGNATURE=base64.b64encode(digest).decode(),
-                HTTP_X_WEBHOOK_TIMESTAMP="1700000000000",
-            )
+    def test_other_events_are_ignored(self):
+        response = self.post_webhook({"event": "refund.created", "payload": {}})
+
         self.assertEqual(response.status_code, 200)
 
-    @override_settings(CASHFREE_SECRET_KEY="")
+    def test_gateway_down_asks_razorpay_to_retry(self):
+        order_id = self.create_plan_order()
+        self.gateway.down = True
+
+        response = self.post_webhook(self.captured_event(order_id))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+
+    def test_invalid_json_with_valid_signature_is_400(self):
+        body = b"not json"
+
+        response = self.post_webhook(None, raw=body)
+
+        self.assertEqual(response.status_code, 400)
+
+    @override_settings(RAZORPAY_WEBHOOK_SECRET="")
     def test_unconfigured_webhook_is_503(self):
-        self.assertEqual(self.post_webhook({"type": "x"}, signature="a").status_code, 503)
+        self.assertEqual(self.post_webhook({"event": "payment.captured"}).status_code, 503)
+
+    def test_signature_check_matches_the_sdk(self):
+        body = json.dumps(self.captured_event("order_1")).encode()
+        signature = sign_webhook(body)
+
+        self.assertTrue(services.verify_webhook_signature(body, signature))
+        self.assertTrue(Utility(None).verify_webhook_signature(body.decode(), signature, WEBHOOK_SECRET))
+        self.assertFalse(services.verify_webhook_signature(body, ""))
+        self.assertFalse(services.verify_webhook_signature(body + b" ", signature))
 
 
-class TopupTests(CashfreeTestBase):
+# ---------------------------------------------------------------------
+# Topups
+# ---------------------------------------------------------------------
+
+class TopupTests(RazorpayTestBase):
     def setUp(self):
         super().setUp()
         self.subscription = Subscription.objects.create(
-            user=self.user, plan=self.plan, expires_at=timezone.now() + timedelta(days=30)
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            expires_at=timezone.now() + timedelta(days=20),
         )
         self.pack = TopupPack.objects.create(
-            name="50 invites", kind=TopupPack.Kind.INVITATIONS, quantity=50, price=Decimal("199.00")
+            name="100 invites", kind=TopupPack.Kind.INVITATIONS, quantity=100, price=Decimal("199.00")
         )
 
-    def start_topup(self):
-        self.fake_cashfree(order_status="ACTIVE")
+    def create_topup_order(self):
         response = self.client.post(
             "/api/payments/topup/create-checkout-session/", {"pack_id": self.pack.pk}, format="json"
         )
         self.assertEqual(response.status_code, 201, response.content)
-        return response.json()["data"]["order_id"]
+        return response.json()["data"]
 
-    def test_topup_order_uses_topup_return_url(self):
-        calls = self.fake_cashfree(order_status="ACTIVE")
-        response = self.client.post(
-            "/api/payments/topup/create-checkout-session/", {"pack_id": self.pack.pk}, format="json"
-        )
-        order_id = response.json()["data"]["order_id"]
-        self.assertTrue(order_id.startswith("TOPUP_"))
-        self.assertEqual(
-            calls[0][2]["order_meta"]["return_url"],
-            f"https://app.example.com/payment/topup-success?session_id={order_id}",
-        )
+    def topup_status(self, order_id):
+        response = self.client.get(f"/api/payments/topup/status/{order_id}/")
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["data"]
+
+    def test_topup_order_in_paise_with_pack_notes(self):
+        data = self.create_topup_order()
+
+        self.assertEqual((data["kind"], data["amount"]), ("TOPUP", 19900))
+        sent = self.gateway.calls[0][1]
+        self.assertTrue(sent["receipt"].startswith("topup_"))
+        self.assertLessEqual(len(sent["receipt"]), 40)
+        self.assertEqual(sent["notes"]["pack_id"], str(self.pack.pk))
+
+    def test_topup_second_click_reuses_the_open_order(self):
+        self.assertEqual(self.create_topup_order()["order_id"], self.create_topup_order()["order_id"])
+        self.assertEqual(TopupPurchase.objects.count(), 1)
 
     def test_paid_topup_credits_exactly_once(self):
-        order_id = self.start_topup()
-        self.fake_cashfree(order_status="PAID", amount="199.00")
+        order_id = self.create_topup_order()["order_id"]
+        paid = self.gateway.pay(order_id)
 
-        self.client.get(f"/api/payments/topup/status/{order_id}/")
-        response = self.client.get(f"/api/payments/topup/status/{order_id}/")
-
-        self.assertEqual(response.json()["data"]["status"], "PAID")
-        self.assertEqual(response.json()["data"]["order_id"], order_id)
-        self.subscription.refresh_from_db()
-        self.assertEqual(self.subscription.invitations_topup, 50)
-
-    def test_topup_via_webhook_then_poll_credits_once(self):
-        order_id = self.start_topup()
-        self.fake_cashfree(order_status="PAID", amount="199.00")
-        body = json.dumps(WebhookTests.success_event(order_id)).encode()
-
-        APIClient().post(
-            "/api/payments/webhook/", data=body, content_type="application/json",
-            HTTP_X_WEBHOOK_SIGNATURE=_sign(body), HTTP_X_WEBHOOK_TIMESTAMP="1700000000000",
+        self.topup_status(order_id)
+        self.topup_status(order_id)
+        WebhookTests.post_webhook(self, WebhookTests.captured_event(order_id, paid["id"], amount=19900))
+        self.client.post(
+            "/api/payments/verify/",
+            {"razorpay_order_id": order_id, "razorpay_payment_id": paid["id"],
+             "razorpay_signature": sign_checkout(order_id, paid["id"])},
+            format="json",
         )
-        self.client.get(f"/api/payments/topup/status/{order_id}/")
 
         self.subscription.refresh_from_db()
-        self.assertEqual(self.subscription.invitations_topup, 50)
+        self.assertEqual(self.subscription.invitations_topup, 100)
+        self.assertEqual(TopupPurchase.objects.get().status, TopupPurchase.Status.PAID)
+
+    def test_verify_reports_topup_kind(self):
+        order_id = self.create_topup_order()["order_id"]
+        paid = self.gateway.pay(order_id)
+
+        response = self.client.post(
+            "/api/payments/verify/",
+            {"razorpay_order_id": order_id, "razorpay_payment_id": paid["id"],
+             "razorpay_signature": sign_checkout(order_id, paid["id"])},
+            format="json",
+        )
+
+        self.assertEqual(response.json()["data"]["kind"], "TOPUP")
+
+    def test_topup_credit_locks_the_user_first(self):
+        order_id = self.create_topup_order()["order_id"]
+        self.gateway.pay(order_id)
+
+        with mock.patch.object(services, "lock_user", wraps=services.lock_user) as lock:
+            self.topup_status(order_id)
+
+        self.assertIn(mock.call(self.user), lock.call_args_list)
 
     def test_topup_wrong_amount_not_credited(self):
-        order_id = self.start_topup()
-        self.fake_cashfree(order_status="PAID", amount="1.00")
-        self.client.get(f"/api/payments/topup/status/{order_id}/")
+        order_id = self.create_topup_order()["order_id"]
+        self.gateway.pay(order_id, amount=100)
+
+        self.assertEqual(self.topup_status(order_id)["status"], "CREATED")
         self.subscription.refresh_from_db()
         self.assertEqual(self.subscription.invitations_topup, 0)
-        self.assertEqual(TopupPurchase.objects.get().status, TopupPurchase.Status.CREATED)
+
+    def test_failed_topup_paid_later_is_credited(self):
+        order_id = self.create_topup_order()["order_id"]
+        TopupPurchase.objects.update(status=TopupPurchase.Status.FAILED)
+        self.gateway.pay(order_id)
+
+        self.assertEqual(self.topup_status(order_id)["status"], "PAID")
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.invitations_topup, 100)
 
     def test_topup_needs_active_plan(self):
-        Subscription.objects.all().delete()
-        self.fake_cashfree()
+        self.subscription.delete()
+
         response = self.client.post(
             "/api/payments/topup/create-checkout-session/", {"pack_id": self.pack.pk}, format="json"
         )
+
         self.assertEqual(response.status_code, 409)
 
+    def test_paid_topup_without_plan_stays_paid_for_support(self):
+        order_id = self.create_topup_order()["order_id"]
+        self.gateway.pay(order_id)
+        self.subscription.delete()
 
-class HistoryAndSignatureTests(CashfreeTestBase):
-    def test_history_lists_plan_payments(self):
-        self.start_plan_payment()
+        self.assertEqual(self.topup_status(order_id)["status"], "PAID")
+
+
+# ---------------------------------------------------------------------
+# reconcile_payments command (H1 safety net; Phase 5 schedules it)
+# ---------------------------------------------------------------------
+
+class ReconcileCommandTests(RazorpayTestBase):
+    def run_command(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        call_command("reconcile_payments", *args, stdout=out, stderr=err)
+        return out.getvalue(), err.getvalue()
+
+    def age(self, order_id, **delta):
+        Payment.objects.filter(provider_order_id=order_id).update(created_at=timezone.now() - timedelta(**delta))
+
+    def test_failed_then_paid_is_settled(self):
+        order_id = self.create_plan_order()
+        Payment.objects.update(status=Payment.Status.FAILED)
+        self.gateway.pay(order_id)
+
+        out, err = self.run_command()
+
+        self.assertEqual(Payment.objects.get().status, Payment.Status.PAID)
+        self.assertTrue(self.active_subscriptions().exists())
+        self.assertIn("settled 1", out)
+        self.assertEqual(err, "")
+
+    def test_paid_topup_is_credited(self):
+        Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            expires_at=timezone.now() + timedelta(days=20),
+        )
+        pack = TopupPack.objects.create(
+            name="50", kind=TopupPack.Kind.INVITATIONS, quantity=50, price=Decimal("99.00")
+        )
+        response = self.client.post(
+            "/api/payments/topup/create-checkout-session/", {"pack_id": pack.pk}, format="json"
+        )
+        self.gateway.pay(response.json()["data"]["order_id"])
+
+        self.run_command()
+        self.run_command()
+
+        self.assertEqual(self.active_subscriptions().get().invitations_topup, 50)
+
+    def test_old_unpaid_order_is_closed_young_one_is_left_open(self):
+        old = self.create_plan_order()
+        self.age(old, hours=25)
+        Payment.objects.filter(provider_order_id=old).update(plan=MembershipPlan.objects.create(
+            name="Silver", slug="silver", price=Decimal("999.00")
+        ))
+        young = self.create_plan_order()
+
+        self.run_command()
+
+        closed = Payment.objects.get(provider_order_id=old)
+        self.assertEqual(closed.status, Payment.Status.FAILED)
+        self.assertEqual(closed.last_failure_reason, "Closed unpaid after 24 hours.")
+        self.assertEqual(Payment.objects.get(provider_order_id=young).status, Payment.Status.CREATED)
+
+    def test_closed_order_paid_later_is_still_settled(self):
+        order_id = self.create_plan_order()
+        self.age(order_id, hours=25)
+        self.run_command()
+        self.gateway.pay(order_id)
+
+        self.run_command()
+
+        self.assertEqual(Payment.objects.get().status, Payment.Status.PAID)
+
+    def test_payment_in_progress_is_left_alone(self):
+        order_id = self.create_plan_order()
+        self.age(order_id, hours=25)
+        self.gateway.pay(order_id, status="authorized")
+
+        self.run_command()
+
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+
+    def test_idempotent_and_quiet(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+
+        first, _ = self.run_command()
+        second, second_err = self.run_command()
+        third, _ = self.run_command()
+
+        self.assertIn("settled 1", first)
+        self.assertEqual((second, second_err, third), ("", "", ""))
+        self.assertEqual(Subscription.objects.filter(user=self.user).count(), 1)
+
+    def test_nothing_to_do_prints_nothing(self):
+        self.create_plan_order()  # young and unpaid
+
+        self.assertEqual(self.run_command(), ("", ""))
+
+    def test_verbose_prints_a_summary(self):
+        out, _ = self.run_command("-v", "2")
+
+        self.assertIn("checked 0", out)
+
+    def test_dry_run_changes_nothing(self):
+        order_id = self.create_plan_order()
+        self.gateway.pay(order_id)
+
+        out, _ = self.run_command("--dry-run")
+
+        self.assertIn("dry run", out)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+
+    def test_gateway_down_is_reported_and_changes_nothing(self):
+        self.create_plan_order()
+        self.gateway.down = True
+
+        out, err = self.run_command()
+
+        self.assertIn("errors 1", err)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.CREATED)
+
+    def test_old_and_cashfree_rows_are_not_sent_to_razorpay(self):
+        old = self.create_plan_order()
+        self.age(old, days=8)
+        Payment.objects.create(
+            user=self.user, plan=MembershipPlan.objects.create(name="S", slug="s", price=Decimal("9.00")),
+            provider=PaymentProvider.CASHFREE, provider_order_id="PLAN_cf", amount=Decimal("9.00"),
+        )
+        calls_before = len(self.gateway.calls)
+
+        self.run_command()
+
+        self.assertEqual(len(self.gateway.calls), calls_before)
+
+    def test_limit_caps_the_work(self):
+        self.create_plan_order()
+        TopupPurchase.objects.create(
+            user=self.user,
+            pack=TopupPack.objects.create(name="p", kind=TopupPack.Kind.INVITATIONS, quantity=1, price=1),
+            provider_order_id=services._client().order.create(
+                {"amount": 100, "currency": "INR", "receipt": "topup_x", "notes": {}}
+            )["id"],
+            amount=Decimal("1.00"),
+        )
+        self.gateway.calls.clear()
+
+        out, _ = self.run_command("--limit", "1", "-v", "2")
+
+        self.assertIn("checked 1", out)
+
+    @override_settings(PAYMENTS_ENABLED=False)
+    def test_payments_off_is_silent(self):
+        self.assertEqual(self.run_command(), ("", ""))
+        self.assertEqual(self.gateway.calls, [])
+
+    @override_settings(RAZORPAY_KEY_SECRET="")
+    def test_misconfigured_keys_fail_loudly(self):
+        with self.assertRaises(CommandError):
+            self.run_command()
+
+
+# ---------------------------------------------------------------------
+# Throttles (M5)
+# ---------------------------------------------------------------------
+
+def _rates(**overrides):
+    rest = dict(settings.REST_FRAMEWORK)
+    rest["DEFAULT_THROTTLE_RATES"] = {**rest["DEFAULT_THROTTLE_RATES"], **overrides}
+    return rest
+
+
+class ThrottleTests(RazorpayTestBase):
+    def test_default_rates(self):
+        rates = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
+
+        self.assertEqual(rates["payment_create"], "10/min")
+        self.assertEqual(rates["payment_status"], "60/min")
+
+    def test_create_is_limited_per_user(self):
+        with override_settings(REST_FRAMEWORK=_rates(payment_create="2/min")):
+            codes = [
+                self.client.post(
+                    "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+                ).status_code
+                for _ in range(3)
+            ]
+
+            # Another user has their own allowance.
+            other = self.make_organizer("9000000052", "org52@example.com")
+            other_client = APIClient()
+            other_client.force_authenticate(other)
+            other_code = other_client.post(
+                "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+            ).status_code
+
+        self.assertEqual(codes, [201, 201, 429])
+        self.assertEqual(other_code, 201)
+
+    def test_topup_create_shares_the_create_limit(self):
+        with override_settings(REST_FRAMEWORK=_rates(payment_create="1/min")):
+            self.client.post(
+                "/api/payments/create-checkout-session/", {"plan_slug": "gold"}, format="json"
+            )
+            response = self.client.post(
+                "/api/payments/topup/create-checkout-session/", {"pack_id": 1}, format="json"
+            )
+
+        self.assertEqual(response.status_code, 429)
+
+    def test_status_and_verify_are_limited(self):
+        order_id = self.create_plan_order()
+
+        with override_settings(REST_FRAMEWORK=_rates(payment_status="2/min")):
+            codes = [self.client.get(f"/api/payments/status/{order_id}/").status_code for _ in range(2)]
+            codes.append(self.client.post("/api/payments/verify/", {}, format="json").status_code)
+            codes.append(self.client.get(f"/api/payments/topup/status/{order_id}/").status_code)
+
+        self.assertEqual(codes, [200, 200, 429, 429])
+
+    def test_webhook_is_never_throttled(self):
+        body = b'{"event": "refund.created", "payload": {}}'
+
+        with override_settings(REST_FRAMEWORK=_rates(anon="1/min")):
+            codes = [
+                APIClient().post(
+                    "/api/payments/webhook/", data=body, content_type="application/json",
+                    HTTP_X_RAZORPAY_SIGNATURE=sign_webhook(body),
+                ).status_code
+                for _ in range(3)
+            ]
+
+        self.assertEqual(codes, [200, 200, 200])
+
+
+# ---------------------------------------------------------------------
+# History and helpers
+# ---------------------------------------------------------------------
+
+class HistoryTests(RazorpayTestBase):
+    def test_history_lists_razorpay_and_cashfree_rows(self):
+        self.create_plan_order()
+        Payment.objects.create(
+            user=self.user, plan=self.plan, provider=PaymentProvider.CASHFREE,
+            provider_order_id="PLAN_cf_old", amount=Decimal("999.00"), status=Payment.Status.PAID,
+        )
+
         response = self.client.get("/api/payments/history/")
+
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["data"][0]["kind"], "PLAN")
+        self.assertEqual(len(response.json()["data"]), 2)
 
-    def test_signature_helper_rejects_empty_inputs(self):
-        self.assertFalse(services.verify_webhook_signature(b"{}", "", "x"))
-        self.assertFalse(services.verify_webhook_signature(b"{}", "1", ""))
-
-    def test_mode_defaults_to_sandbox(self):
-        with override_settings(CASHFREE_ENV="whatever"):
-            self.assertEqual(services.get_cashfree_mode(), "sandbox")
-        with override_settings(CASHFREE_ENV="PRODUCTION"):
-            self.assertEqual(services.get_cashfree_mode(), "production")
+    def test_mode_follows_the_key_prefix(self):
+        self.assertEqual(services.get_razorpay_mode("rzp_test_x"), "test")
+        self.assertEqual(services.get_razorpay_mode("rzp_live_x"), "live")
+        self.assertIsNone(services.get_razorpay_mode("rzp_x"))
+        self.assertIsNone(services.get_razorpay_mode(""))

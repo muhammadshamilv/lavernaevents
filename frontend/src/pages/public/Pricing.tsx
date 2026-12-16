@@ -66,7 +66,7 @@ export default function Pricing() {
                 Questions about plans and payment
               </h2>
               <p className="mt-3 text-slate-500 sm:text-lg">
-                Payments are handled by Cashfree's secure checkout. See our refund terms on the{" "}
+                Payments are handled by Razorpay's secure checkout. See our refund terms on the{" "}
                 <Link to="/refunds" className="font-semibold text-[var(--brand-pink)] hover:underline">
                   Refunds &amp; Cancellations
                 </Link>{" "}

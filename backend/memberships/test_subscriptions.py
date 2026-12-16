@@ -210,21 +210,22 @@ class TopupCarryOverTests(SubscriptionTestBase):
         self.assertEqual(new.invitations_topup, 20)
         self.assertEqual(new.status, Subscription.Status.ACTIVE)
 
-    def test_paid_renewal_through_cashfree_settlement_carries_over(self):
+    def test_paid_renewal_through_razorpay_settlement_carries_over(self):
         from payments.models import Payment
         from payments.services import settle_order
 
         self.expired_gold(used=100, topup=20)
         Payment.objects.create(
-            user=self.user, plan=self.gold, stripe_checkout_session_id="PLAN_renew1",
+            user=self.user, plan=self.gold, provider_order_id="order_renew1",
             amount=Decimal("999.00"), status=Payment.Status.CREATED,
         )
 
-        # A sandbox-shaped "Get Order" reply; no network call is made.
-        order = {"order_id": "PLAN_renew1", "order_status": "PAID",
-                 "order_amount": 999.0, "order_currency": "INR"}
-        settle_order(order, "cf_1")
-        settle_order(order, "cf_1")  # webhook + status poll both arriving
+        # Razorpay-shaped Fetch Order / payment replies; no network call is made.
+        order = {"id": "order_renew1", "status": "paid", "amount": 99900, "currency": "INR"}
+        payment = {"id": "pay_1", "order_id": "order_renew1", "status": "captured",
+                   "amount": 99900, "currency": "INR"}
+        settle_order(order, payment)
+        settle_order(order, payment)  # webhook + status poll both arriving
 
         active = Subscription.objects.get(user=self.user, status=Subscription.Status.ACTIVE)
         self.assertEqual(active.invitations_topup, 20)

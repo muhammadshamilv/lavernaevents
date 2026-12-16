@@ -52,7 +52,11 @@ export default function PaymentSuccess() {
       <PaymentStatusCard
         tone="failed"
         title="Payment not completed"
-        message="The payment was cancelled or didn't go through, so nothing was charged. You can try again whenever you're ready."
+        message={
+          payment.gateway_state === "unpaid"
+            ? "The payment was cancelled or didn't go through, so nothing was charged. You can try again whenever you're ready."
+            : "The payment didn't complete. If money was taken, your plan is activated automatically within a few minutes."
+        }
         actions={<PaymentLink to="/pricing" primary>Back to pricing</PaymentLink>}
       />
     );

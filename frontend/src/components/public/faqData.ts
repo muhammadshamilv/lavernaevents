@@ -96,7 +96,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         question: "How do I pay, and is it secure?",
         answer:
-          "Payments go through Cashfree's secure checkout. Pay with UPI (scan the QR code with any UPI app on your phone, or tap your UPI app on mobile), card or netbanking. Your payment details are handled by Cashfree and are never stored by LavernaEvents.",
+          "Payments go through Razorpay's secure checkout. Pay with UPI (scan the QR code with any UPI app on your phone, or tap your UPI app on mobile), card or netbanking. Your payment details are handled by Razorpay and are never stored by LavernaEvents.",
       },
     ],
   },

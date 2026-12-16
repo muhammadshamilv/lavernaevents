@@ -10,6 +10,8 @@ Hostinger VPS with Cloudflare R2. Keep code and config provider-neutral.
 With `DJANGO_DEBUG` off the backend refuses to start without:
 - `AWS_STORAGE_BUCKET_NAME`
 - `PROXY_SHARED_SECRET` **or** `TRUSTED_PROXY_COUNT`
+- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and `RAZORPAY_WEBHOOK_SECRET`
+  (unless `PAYMENTS_ENABLED=False`). The error names the missing variables.
 
 | Area | Variables |
 |---|---|
@@ -21,7 +23,8 @@ With `DJANGO_DEBUG` off the backend refuses to start without:
 | OTP and SMS | `OTP_DELIVERY` (`email,sms`; `console` is ignored in production), `FAST2SMS_*` |
 | Email | `BREVO_API_KEY`, `DEFAULT_FROM_EMAIL` |
 | Background jobs | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` |
-| Payments and voice (replaced in later phases) | `CASHFREE_*`, `PLIVO_*` |
+| Payments | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `PAYMENTS_ENABLED`, `THROTTLE_PAYMENT_CREATE`, `THROTTLE_PAYMENT_STATUS` |
+| Voice (replaced in Phase 3) | `PLIVO_*` |
 
 The build step (`collectstatic`) imports the settings, so these must be
 available at build time too.
@@ -49,3 +52,24 @@ needs a paid plan is unverified).
 - Media on R2: the `AWS_*` variables with the R2 endpoint, the public domain
   and `AWS_S3_REGION_NAME=auto`.
 - Postgres, Redis, Celery worker and beat on the same machine.
+
+## 4. Payments (Razorpay, Phase 2)
+
+**Before deploying Phase 2**, set all three on the backend host (Render
+environment now, the VPS `.env` later):
+`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`.
+Without them a production start fails on purpose. Remove the old
+`CASHFREE_*` variables; nothing reads them any more.
+
+- Test mode only until launch: use `rzp_test_` keys. The mode shown to the
+  browser comes from the key prefix; there is no separate mode setting.
+- Only the key id reaches the browser. The key secret and the webhook secret
+  stay on the server.
+- Razorpay Dashboard → Webhooks: URL `https://<backend host>/api/payments/webhook/`,
+  events `payment.captured`, `order.paid`, `payment.failed`, and a secret
+  that you then put in `RAZORPAY_WEBHOOK_SECRET`.
+- `python manage.py reconcile_payments` re-checks recent unfinished orders.
+  It is idempotent and silent when nothing changed; Phase 5 schedules it
+  (every few minutes).
+- Old Cashfree payments stay in the billing history (provider `CASHFREE`)
+  and are never sent to Razorpay.

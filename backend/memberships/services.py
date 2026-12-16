@@ -189,7 +189,7 @@ def create_active_subscription(
 def activate_plan_for_user(user, plan: MembershipPlan) -> Subscription:
     """Put the user on `plan`: cancel any current plan, start the new one.
 
-    The ONE path used by upgrades (after Cashfree payment), free-plan
+    The ONE path used by upgrades (after a Razorpay payment), free-plan
     switches and renewals. Atomic and user-locked, so a double webhook or a
     double click can never produce two active subscriptions.
     """
@@ -213,6 +213,32 @@ def activate_plan_for_user(user, plan: MembershipPlan) -> Subscription:
         carry_over_from = current if current is not None else get_expired_subscription(user)
 
         return create_active_subscription(user, plan, carry_over_from=carry_over_from)
+
+
+def activate_or_extend_paid_plan(user, plan: MembershipPlan) -> Subscription:
+    """Apply a settled plan PAYMENT.
+
+    Paying for the plan the user is already on EXTENDS it: `expires_at`
+    moves out by the plan's duration and usage is kept (never reset), so
+    two payments for the same plan always mean twice the time. A different
+    plan replaces the current one, as `activate_plan_for_user` does.
+    """
+
+    with transaction.atomic():
+        lock_user(user)
+
+        current = get_active_subscription(user)
+
+        if current is not None and current.plan_id == plan.pk:
+            Subscription.objects.filter(pk=current.pk).update(
+                expires_at=current.expires_at + timedelta(days=plan.duration_days),
+                updated_at=timezone.now(),
+            )
+            current.refresh_from_db()
+
+            return current
+
+        return activate_plan_for_user(user, plan)
 
 
 def subscribe_user_to_plan(user, plan_slug: str) -> Subscription:

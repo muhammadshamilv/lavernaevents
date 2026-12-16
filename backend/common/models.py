@@ -20,3 +20,13 @@ class TimeStampedModel(models.Model):
 
     class Meta:
         abstract = True
+
+
+class PaymentProvider(models.TextChoices):
+    """Which payment gateway an order belongs to (plan payments and topups).
+
+    CASHFREE rows are history only: they are shown, never re-checked.
+    """
+
+    RAZORPAY = "RAZORPAY", "Razorpay"
+    CASHFREE = "CASHFREE", "Cashfree (history)"

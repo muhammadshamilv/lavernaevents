@@ -56,7 +56,7 @@ const SECTIONS: LegalSection[] = [
       "We do not sell your personal information. We share it only with the service providers that help us run the Service, and only what each needs for its job:",
     ],
     items: [
-      "Cashfree Payments, to process payments.",
+      "Razorpay, to process payments.",
       "Brevo (email), Fast2SMS (SMS) and Plivo (voice calls), to deliver the messages you send.",
       "Supabase (database and file storage), Render (servers) and Cloudflare (website delivery), to host the Service.",
       "Authorities, when the law requires it.",

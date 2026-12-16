@@ -78,7 +78,7 @@ const DETAILS: Array<{ icon: LucideIcon; title: string; description: string }> =
   {
     icon: CreditCard,
     title: "Secure checkout",
-    description: "Pay with UPI, card or netbanking through Cashfree's secure payment page.",
+    description: "Pay with UPI, card or netbanking through Razorpay's secure payment page.",
   },
   {
     icon: Users,

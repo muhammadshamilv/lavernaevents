@@ -45,7 +45,7 @@ class _Webhook(APIView):
     def post(self, request):
         return Response({"ok": True})
 
-_Webhook.__name__ = "CashfreeWebhookView"
+_Webhook.__name__ = "RazorpayWebhookView"
 
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "t"}}
 
@@ -190,7 +190,7 @@ EXPECTED_PUBLIC_VIEWS = {
     "UserRegistrationView", "UserLoginView", "UserTokenRefreshView", "UserLogoutView",
     "ForgotPasswordView", "ResetPasswordView", "VerifyMobileView", "ResendOTPView",
     "MembershipPlanListView", "MembershipPlanDetailView",
-    "CashfreeWebhookView",
+    "RazorpayWebhookView",
     "InvitationResponsePageView", "InvitationCalendarView", "InvitationSharePreviewView",
     "PublicReviewsView",
     "ScannedEventView", "GuestSelfieMatchView", "GuestMediaDownloadView",

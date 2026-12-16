@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   CalendarClock,
@@ -9,7 +9,7 @@ import {
   Phone,
   Receipt,
 } from "lucide-react";
-import { CHECKOUT_LOAD_ERROR, startCashfreeCheckout } from "@/lib/cashfree";
+import { CHECKOUT_LOAD_ERROR, startRazorpayCheckout } from "@/lib/razorpay";
 import { Card, FormError } from "@/components/ui/card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -195,7 +195,8 @@ function PlanSummary() {
 
 function TopupPackCard({ pack }: { pack: TopupPack }) {
   const checkoutMutation = useCreateTopupCheckoutSessionMutation();
-  // True while Cashfree's checkout page is opening; set back if it fails to open.
+  const navigate = useNavigate();
+  // True while Razorpay's checkout is opening or open; set back if it fails to open.
   const [launching, setLaunching] = useState(false);
   const [launchFailed, setLaunchFailed] = useState(false);
 
@@ -204,7 +205,7 @@ function TopupPackCard({ pack }: { pack: TopupPack }) {
     checkoutMutation.mutate(pack.id, {
       onSuccess: (result) => {
         setLaunching(true);
-        startCashfreeCheckout(result).catch(() => {
+        startRazorpayCheckout(result, navigate).catch(() => {
           setLaunching(false);
           setLaunchFailed(true);
         });

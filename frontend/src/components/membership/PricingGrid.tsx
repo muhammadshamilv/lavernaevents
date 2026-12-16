@@ -27,7 +27,7 @@ import {
   useSubscribeMutation,
 } from "@/queries/useMembershipQueries";
 import { useCreateCheckoutSessionMutation } from "@/queries/usePaymentQueries";
-import { CHECKOUT_LOAD_ERROR, startCashfreeCheckout } from "@/lib/cashfree";
+import { CHECKOUT_LOAD_ERROR, startRazorpayCheckout } from "@/lib/razorpay";
 import { useAuthStore } from "@/stores/auth.store";
 import { formatDate, formatPrice, formatStorage } from "@/lib/format";
 import { countLabel, includedLabel } from "@/lib/planLabels";
@@ -180,7 +180,7 @@ export default function PricingGrid({ hideHeader = false }: { hideHeader?: boole
   const [searchParams] = useSearchParams();
   const highlightedSlug = searchParams.get("plan");
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
-  // Slug of the plan whose Cashfree checkout page is opening, and a failure to open it.
+  // Slug of the plan whose Razorpay checkout is opening, and a failure to open it.
   const [launchingSlug, setLaunchingSlug] = useState<string | null>(null);
   const [launchErrorSlug, setLaunchErrorSlug] = useState<string | null>(null);
 
@@ -213,7 +213,7 @@ export default function PricingGrid({ hideHeader = false }: { hideHeader?: boole
     checkoutMutation.mutate(plan.slug, {
       onSuccess: (result) => {
         setLaunchingSlug(plan.slug);
-        startCashfreeCheckout(result).catch(() => {
+        startRazorpayCheckout(result, navigate).catch(() => {
           setLaunchingSlug(null);
           setLaunchErrorSlug(plan.slug);
         });
