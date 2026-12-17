@@ -1,0 +1,5 @@
+# Load-test output, local fixtures (face photos) and any helper venv: never committed.
+results/
+fixtures/
+.venv/
+__pycache__/

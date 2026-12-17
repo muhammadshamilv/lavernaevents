@@ -166,6 +166,24 @@ Not verified / not done:
 - Reviews carry only a display name and are not linked to an account, so account deletion cannot remove them (the Privacy page says to email us).
 - Selfie search stays synchronous: watch its latency under load (launch checklist).
 
+## Load test (branch `chore/load-test`, from `phase-5-production`)
+**Status:** kit and laptop baseline complete (2026-12-17); not pushed.
+
+Done: `loadtest/` kit with k6 (`grafana/k6:2.4.0` in Docker). It has a safety guard (allow-list plus `LOADTEST_CONFIRM` for remote hosts; refuses production and test-hosting domains, live/real provider config and ports 5432/5433/6379; prints names only) and settings that never read `backend/.env`. SMS is mocked, Postgres 16 (55432) and Redis (56379) are throwaway containers that are removed afterwards, test data is tagged and cleaned up. Also: seed, scenarios a–e, ramp mode, resource sampler, after-run checks, a check of every delete path, and the report generator. Report: `docs/18_LOAD_TEST_REPORT.md`.
+
+Checks: backend 933 OK, 7 skipped (930 before; +3 `common/test_loadtest_isolation.py`, which proves the project settings never load the SMS mock); 24 guard tests OK; `run.sh` shellcheck clean.
+
+Found (not fixed, waiting for approval):
+- **B1 (blocker):** concurrent selfies crash gthread web workers. dlib is called without a lock; 70 SIGSEGV/SIGABRT with `--threads 2`, 0 with `--threads 1`.
+- **B2:** selfie search starves ordinary pages.
+- **B3–B5:** the upload, send and per-IP guest throttles refuse normal use. Proposed fix through env values only.
+- **B6:** several delete paths leave files. The fix goes on its own branch `fix/delete-file-cleanup` (approved, not started).
+- **B7:** login takes about 0.4 s of CPU (PBKDF2, by design).
+
+Recommended: separate selfie gunicorn pool plus a lock, a selfie concurrency cap, VPS 8 GB / 4 vCPU.
+
+Not verified: real faces (no fixtures supplied), nginx, R2, VPS numbers (laptop only). The staging re-run commands are in the report, section 9.
+
 ## Decisions and notes
 
 Decided 2026-12-16:
