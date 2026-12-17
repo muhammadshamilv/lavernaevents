@@ -1,5 +1,8 @@
 # backend/users/views.py
+from datetime import timedelta
+
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -7,8 +10,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .anonymize import AnonymizeError, active_paid_subscription, anonymize_user
 from .models import User
 from .serializers import (
     ChangePasswordSerializer,
@@ -23,6 +28,7 @@ from .serializers import (
 )
 from .services import (
     RESEND_COOLDOWN_SECONDS,
+    blacklist_hard,
     OTPThrottled,
     describe_delivery,
     get_user_by_mobile,
@@ -193,8 +199,42 @@ class UserLoginView(APIView):
         return response
 
 
+class _GraceRefreshToken(RefreshToken):
+    """A refresh token whose blacklist check is skipped (signature, expiry and
+    type are still verified). Used only to read a just-rotated token."""
+
+    def check_blacklist(self):
+        return None
+
+
+def _recently_rotated(refresh_token: str):
+    """The token, when it was blacklisted by a rotation within
+    REFRESH_REUSE_GRACE_SECONDS (a second tab that has not seen the new
+    cookie yet); otherwise None. Revoked tokens (logout, password change)
+    carry an old blacklisted_at and never qualify."""
+
+    try:
+        token = _GraceRefreshToken(refresh_token)
+    except TokenError:
+        return None
+
+    since = timezone.now() - timedelta(seconds=settings.REFRESH_REUSE_GRACE_SECONDS)
+    jti = token.payload.get(jwt_settings.JTI_CLAIM)
+
+    if BlacklistedToken.objects.filter(token__jti=jti, blacklisted_at__gte=since).exists():
+        return token
+
+    return None
+
+
 class UserTokenRefreshView(APIView):
-    """Generate a new access token from the refresh-token cookie."""
+    """Issue a new access token and a NEW refresh token (rotation).
+
+    The old refresh token is blacklisted. If it is presented again within
+    REFRESH_REUSE_GRACE_SECONDS (two tabs refreshing together) the caller
+    gets a fresh access token only, and the refresh cookie the browser
+    already holds from the first refresh stays valid.
+    """
 
     permission_classes = [AllowAny]
 
@@ -208,14 +248,21 @@ class UserTokenRefreshView(APIView):
                 status.HTTP_401_UNAUTHORIZED,
             )
 
-        # A suspended or deactivated user must not be able to keep
-        # refreshing their way back in.
+        graced = False
+
         try:
             token = RefreshToken(refresh_token)
-            user = User.objects.filter(pk=token[jwt_settings.USER_ID_CLAIM]).first()
         except TokenError:
-            user = None
+            token = _recently_rotated(refresh_token)
+            graced = token is not None
 
+        user = None
+
+        if token is not None:
+            user = User.objects.filter(pk=token[jwt_settings.USER_ID_CLAIM]).first()
+
+        # A suspended or deactivated user must not be able to keep
+        # refreshing their way back in.
         if user is None or not user.is_active or user.is_suspended:
             response = _error(
                 "Token refresh failed.",
@@ -226,15 +273,6 @@ class UserTokenRefreshView(APIView):
 
             return response
 
-        serializer = UserTokenRefreshSerializer(data={"refresh": refresh_token})
-
-        if not serializer.is_valid():
-            return _error(
-                "Token refresh failed.",
-                serializer.errors,
-                status.HTTP_401_UNAUTHORIZED,
-            )
-
         response = Response(
             {
                 "success": True,
@@ -244,17 +282,47 @@ class UserTokenRefreshView(APIView):
             status=status.HTTP_200_OK,
         )
 
+        if graced:
+            access = str(token.access_token)
+            new_refresh = None
+        else:
+            serializer = UserTokenRefreshSerializer(data={"refresh": refresh_token})
+
+            if not serializer.is_valid():
+                failed = _error(
+                    "Token refresh failed.",
+                    serializer.errors,
+                    status.HTTP_401_UNAUTHORIZED,
+                )
+                _clear_auth_cookies(failed)
+
+                return failed
+
+            access = str(serializer.validated_data["access"])
+            new_refresh = str(serializer.validated_data["refresh"])
+
         access_lifetime = settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"]
 
         response.set_cookie(
             "access_token",
-            str(serializer.validated_data["access"]),
+            access,
             max_age=int(access_lifetime.total_seconds()),
             httponly=True,
             secure=settings.AUTH_COOKIE_SECURE,
             samesite=settings.AUTH_COOKIE_SAMESITE,
             path="/",
         )
+
+        if new_refresh:
+            response.set_cookie(
+                "refresh_token",
+                new_refresh,
+                max_age=int(settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()),
+                httponly=True,
+                secure=settings.AUTH_COOKIE_SECURE,
+                samesite=settings.AUTH_COOKIE_SAMESITE,
+                path="/",
+            )
 
         return response
 
@@ -269,7 +337,8 @@ class UserLogoutView(APIView):
 
         if refresh_token:
             try:
-                RefreshToken(refresh_token).blacklist()
+                entry, _ = RefreshToken(refresh_token).blacklist()
+                blacklist_hard(entry.token)
             except TokenError:
                 pass
 
@@ -503,5 +572,58 @@ class ChangePasswordView(APIView):
             access=str(refresh.access_token),
             refresh=str(refresh),
         )
+
+        return response
+
+
+class DeleteAccountView(APIView):
+    """Self-service erasure of the logged-in account (see users/anonymize.py).
+
+    Needs the current password and `confirm: true`. If an active paid plan
+    exists the first call answers 409 with the plan details; the same call
+    with `acknowledge_paid_subscription: true` goes ahead. No refund is made.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        data = request.data
+
+        if user.role == User.Role.ADMIN:
+            return _error("Admin accounts cannot be erased here.", {"detail": ["Not allowed."]}, status.HTTP_403_FORBIDDEN)
+
+        if data.get("confirm") is not True:
+            return _error("Please confirm.", {"confirm": ["Confirmation is required."]}, status.HTTP_400_BAD_REQUEST)
+
+        if not user.check_password(str(data.get("password") or "")):
+            return _error("Wrong password.", {"password": ["The password is not correct."]}, status.HTTP_400_BAD_REQUEST)
+
+        acknowledged = data.get("acknowledge_paid_subscription") is True
+        paid = active_paid_subscription(user)
+
+        if paid is not None and not acknowledged:
+            return _error(
+                "You have an active paid plan.",
+                {
+                    "paid_subscription": [
+                        f"{paid.plan.name} is active until {paid.expires_at:%d %b %Y}. "
+                        "Deleting your account ends it and no refund is made."
+                    ],
+                },
+                status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            anonymize_user(user, acknowledge_paid_subscription=acknowledged)
+        except AnonymizeError as exc:
+            code = status.HTTP_409_CONFLICT if exc.code == "paid_subscription_active" else status.HTTP_403_FORBIDDEN
+            return _error(exc.message, {exc.code: [exc.message]}, code)
+
+        response = Response(
+            {"success": True, "message": "Your account has been deleted.", "data": {}},
+            status=status.HTTP_200_OK,
+        )
+        _clear_auth_cookies(response)
 
         return response

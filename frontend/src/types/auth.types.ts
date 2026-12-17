@@ -61,6 +61,13 @@ export interface ChangePasswordPayload {
   new_password_confirm: string;
 }
 
+export interface DeleteAccountPayload {
+  password: string;
+  confirm: true;
+  /** Only sent after the user has been told a paid plan ends with no refund. */
+  acknowledge_paid_subscription?: true;
+}
+
 export interface UpdateProfilePayload {
   full_name?: string;
   profile_image?: File;

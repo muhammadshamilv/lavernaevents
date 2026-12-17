@@ -1,0 +1,29 @@
+# /etc/systemd/system/laverna-worker.service  (Celery worker: reminders, face scan, scheduled jobs)
+[Unit]
+Description=LavernaEvents Celery worker
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=laverna
+Group=laverna
+WorkingDirectory=/srv/laverna/current/backend
+EnvironmentFile=/srv/laverna/shared/laverna.env
+# Concurrency 2: a face scan loads dlib and numpy (see the RAM note in the guide).
+ExecStart=/srv/laverna/current/backend/venv/bin/celery -A config worker -l info --concurrency 2 -n worker@%H
+Restart=always
+RestartSec=5
+TimeoutStopSec=120
+KillSignal=SIGTERM
+# A runaway scan must not take the database down with it: the worker is killed first.
+MemoryMax=2G
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/laverna/shared
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

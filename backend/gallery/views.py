@@ -11,7 +11,7 @@ from .face_scan import (
     background_scan_enabled,
     get_face_scan_summary,
     retry_failed,
-    start_background_scan,
+    request_scan,
 )
 from .models import GalleryMedia
 from .overview import DEFAULT_PAGE_SIZE as OVERVIEW_PAGE_SIZE
@@ -255,7 +255,7 @@ class EventFaceScanView(APIView):
             and summary["plan_enabled"]
             and not summary["retention_closed"]
         ):
-            start_background_scan()
+            request_scan()
 
         return Response(
             {"success": True, "message": "Face scan status retrieved successfully.", "data": summary},
@@ -298,7 +298,7 @@ class EventFaceScanView(APIView):
             )
 
         retry_failed(event.pk)
-        started = start_background_scan()
+        started = request_scan()
 
         return self._payload(
             event,

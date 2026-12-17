@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   changePassword,
+  deleteAccount,
   forgotPassword,
   getCurrentUser,
   loginUser,
@@ -16,6 +17,7 @@ import { isSessionGone } from "@/api/client";
 import { authStore } from "@/stores/auth.store";
 import type {
   ChangePasswordPayload,
+  DeleteAccountPayload,
   ForgotPasswordPayload,
   LoginPayload,
   RegisterPayload,
@@ -162,6 +164,16 @@ export function useResetPasswordMutation() {
 export function useChangePasswordMutation() {
   return useMutation({
     mutationFn: (payload: ChangePasswordPayload) => changePassword(payload),
+  });
+}
+
+export function useDeleteAccountMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: DeleteAccountPayload) => deleteAccount(payload),
+    // The server has already revoked every session and cleared the cookies.
+    onSuccess: () => clearLocalSession(queryClient),
   });
 }
 

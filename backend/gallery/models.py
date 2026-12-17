@@ -100,6 +100,11 @@ class GalleryMedia(TimeStampedModel):
         default=FaceScanStatus.PENDING,
         help_text="Whether this photo has been scanned for faces yet. Only IMAGE media is ever scanned.",
     )
+    # A scan "lease": while a worker scans this photo it sets a time a few
+    # minutes ahead. Other workers skip a photo whose lease has not run out; if
+    # the worker dies the lease simply expires and the photo is picked up again.
+    # No database lock is held while scanning.
+    face_scan_lease_until = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         db_table = "gallery_media"

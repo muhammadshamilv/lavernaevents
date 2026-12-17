@@ -16,7 +16,8 @@ Each method is tried on its own; one failing never blocks the others.
 
 import hmac
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 
 from decouple import config
 from django.conf import settings
@@ -368,16 +369,32 @@ def verify_otp_code(mobile_number: str, code: str) -> tuple[bool, str]:
 # Password reset
 # ---------------------------------------------------------------------
 
+# A refresh token that was rotated is blacklisted at the real time of the
+# rotation; users/views.py lets it through for REFRESH_REUSE_GRACE_SECONDS (a
+# second tab racing the first). A token that was REVOKED (logout, password
+# change/reset, account deletion) gets this old timestamp instead, so it is
+# never inside the grace window.
+REVOKED_AT = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
+
+
+def blacklist_hard(outstanding) -> None:
+    """Blacklist an OutstandingToken for good (no rotation grace)."""
+
+    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+
+    entry, _ = BlacklistedToken.objects.get_or_create(token=outstanding)
+
+    if entry.blacklisted_at != REVOKED_AT:
+        BlacklistedToken.objects.filter(pk=entry.pk).update(blacklisted_at=REVOKED_AT)
+
+
 def revoke_user_sessions(user: User) -> None:
     """Blacklist every refresh token so existing logins stop working."""
 
-    from rest_framework_simplejwt.token_blacklist.models import (
-        BlacklistedToken,
-        OutstandingToken,
-    )
+    from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
     for token in OutstandingToken.objects.filter(user=user):
-        BlacklistedToken.objects.get_or_create(token=token)
+        blacklist_hard(token)
 
 
 def request_password_reset(identifier: str) -> MobileOTP | None:

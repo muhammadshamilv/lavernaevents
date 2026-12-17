@@ -95,5 +95,7 @@ STORAGES = {
 MEDIA_ROOT = tempfile.mkdtemp(prefix="laverna-test-media-")
 
 CELERY_TASK_ALWAYS_EAGER = True
+# Tests of the Celery path switch this on explicitly.
+FACE_SCAN_IN_CELERY = False
 
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]

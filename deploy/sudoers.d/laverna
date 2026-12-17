@@ -1,0 +1,3 @@
+# /etc/sudoers.d/laverna   (visudo -cf this-file before installing; mode 440)
+# The deploy user may restart/inspect ONLY the Laverna units, nothing else.
+laverna ALL=(root) NOPASSWD: /usr/bin/systemctl restart laverna-web, /usr/bin/systemctl restart laverna-worker, /usr/bin/systemctl restart laverna-beat, /usr/bin/systemctl is-active laverna-web, /usr/bin/systemctl is-active laverna-worker, /usr/bin/systemctl is-active laverna-beat

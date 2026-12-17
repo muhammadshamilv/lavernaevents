@@ -2,6 +2,7 @@ import { apiClient } from "./client";
 import type { ApiResponse } from "@/types/api.types";
 import type {
   ChangePasswordPayload,
+  DeleteAccountPayload,
   CooldownResult,
   ForgotPasswordPayload,
   LoginPayload,
@@ -72,6 +73,13 @@ export async function resetPassword(payload: ResetPasswordPayload): Promise<void
 export async function changePassword(payload: ChangePasswordPayload): Promise<void> {
   await apiClient.post<ApiResponse<Record<string, never>>>(
     "/auth/change-password/",
+    payload
+  );
+}
+
+export async function deleteAccount(payload: DeleteAccountPayload): Promise<void> {
+  await apiClient.post<ApiResponse<Record<string, never>>>(
+    "/auth/delete-account/",
     payload
   );
 }

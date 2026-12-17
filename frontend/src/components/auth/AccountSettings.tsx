@@ -1,12 +1,14 @@
 import { useEffect, useState, type ChangeEvent } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Camera, CheckCircle2, KeyRound, ShieldCheck, UserRound } from "lucide-react";
+import { isAxiosError } from "axios";
+import { Camera, CheckCircle2, KeyRound, ShieldCheck, Trash2, UserRound } from "lucide-react";
 import { Card, FormError } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Modal, ModalActions } from "@/components/ui/modal";
 import { IconChip, PageHeader } from "@/components/portal/PortalUI";
 import {
   changePasswordSchema,
@@ -16,8 +18,10 @@ import {
 } from "@/schemas/auth.schema";
 import {
   useChangePasswordMutation,
+  useDeleteAccountMutation,
   useUpdateProfileMutation,
 } from "@/queries/useAuthQueries";
+import { useMySubscription } from "@/queries/useMembershipQueries";
 import { useAuthStore } from "@/stores/auth.store";
 import { getApiErrorMessage, getApiFieldErrors } from "@/lib/apiError";
 
@@ -277,7 +281,162 @@ function PasswordCard() {
   );
 }
 
+function DeleteAccountCard() {
+  const mutation = useDeleteAccountMutation();
+  const subscription = useMySubscription();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [understood, setUnderstood] = useState(false);
+  const [paidNotice, setPaidNotice] = useState("");
+  const [paidAck, setPaidAck] = useState(false);
+
+  // The server is the judge of "active paid plan" (it answers 409 with the
+  // plan details); the plan we already know about lets us warn up front.
+  const plan = subscription.data;
+  const knownPaid =
+    !!plan && plan.status === "ACTIVE" && Number(plan.plan.price) > 0 && new Date(plan.expires_at) > new Date();
+  const paidWarning =
+    paidNotice ||
+    (knownPaid
+      ? `${plan.plan.name} is active until ${new Date(plan.expires_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}. Deleting your account ends it and no refund is made.`
+      : "");
+
+  const close = () => {
+    if (mutation.isPending) return;
+    setOpen(false);
+    setPassword("");
+    setUnderstood(false);
+    setPaidNotice("");
+    setPaidAck(false);
+    mutation.reset();
+  };
+
+  const canSubmit = password.length > 0 && understood && (!paidWarning || paidAck);
+
+  const submit = () => {
+    if (!canSubmit) return;
+
+    mutation.mutate(
+      {
+        password,
+        confirm: true,
+        ...(paidWarning && paidAck ? { acknowledge_paid_subscription: true as const } : {}),
+      },
+      {
+        onError: (error) => {
+          if (isAxiosError(error) && error.response?.status === 409) {
+            const text = getApiFieldErrors(error).paid_subscription;
+            if (text) {
+              setPaidNotice(text);
+              setPaidAck(false);
+            }
+          }
+        },
+      },
+    );
+  };
+
+  return (
+    <Card className="p-5 sm:p-6 lg:col-span-2">
+      <div className="flex items-center gap-3">
+        <IconChip icon={Trash2} accent="navy" />
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold text-[var(--brand-navy)]">Delete my account</h2>
+          <p className="text-sm text-slate-500">
+            Erase your personal details and everything you created. This cannot be undone.
+          </p>
+        </div>
+      </div>
+
+      <Button type="button" variant="outline" className="mt-5 w-full sm:w-auto" onClick={() => setOpen(true)}>
+        Delete my account…
+      </Button>
+
+      <Modal
+        open={open}
+        onClose={close}
+        busy={mutation.isPending}
+        tone="danger"
+        icon={Trash2}
+        title="Delete your account?"
+        description="Please read this before you continue."
+        footer={
+          <ModalActions>
+            <Button variant="outline" onClick={close} disabled={mutation.isPending} data-autofocus>
+              Keep my account
+            </Button>
+            <Button onClick={submit} isLoading={mutation.isPending} disabled={!canSubmit}>
+              Delete my account
+            </Button>
+          </ModalActions>
+        }
+      >
+        <div className="space-y-4 text-sm text-slate-600">
+          <div>
+            <p className="font-semibold text-[var(--brand-navy)]">What will be deleted</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              <li>Your name, email, mobile number and profile photo.</li>
+              <li>All your events, guest lists, invitations, photos and videos.</li>
+              <li>Your custom templates and notifications. You will be signed out everywhere.</li>
+            </ul>
+          </div>
+          <div>
+            <p className="font-semibold text-[var(--brand-navy)]">What we must keep</p>
+            <p className="mt-1">
+              Payment and invoice records are kept, without your personal details, because the law and our accounting
+              require it.
+            </p>
+          </div>
+
+          {paidWarning && (
+            <div role="alert" className="rounded-2xl bg-amber-50 px-4 py-3 text-amber-800 ring-1 ring-amber-200">
+              <p className="font-semibold">You have a paid plan</p>
+              <p className="mt-1">{paidWarning}</p>
+              <label className="mt-3 flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={paidAck}
+                  onChange={(event) => setPaidAck(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand-pink)]"
+                />
+                <span>I understand my paid plan ends now and I will not be refunded.</span>
+              </label>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor="delete_password">Your password</Label>
+            <PasswordInput
+              id="delete_password"
+              autoComplete="current-password"
+              placeholder="••••••••"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={understood}
+              onChange={(event) => setUnderstood(event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand-pink)]"
+            />
+            <span>I understand this permanently deletes my account and cannot be undone.</span>
+          </label>
+
+          {mutation.isError && !paidNotice && (
+            <FormError message={getApiErrorMessage(mutation.error, "Could not delete the account.")} />
+          )}
+        </div>
+      </Modal>
+    </Card>
+  );
+}
+
 export default function AccountSettings() {
+  const { user } = useAuthStore();
+
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-8 lg:py-10">
       <PageHeader
@@ -290,6 +449,7 @@ export default function AccountSettings() {
       <div className="mt-6 grid gap-6 lg:grid-cols-2 lg:items-start">
         <ProfileCard />
         <PasswordCard />
+        {user?.role !== "ADMIN" && <DeleteAccountCard />}
       </div>
     </div>
   );

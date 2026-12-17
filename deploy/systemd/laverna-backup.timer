@@ -1,0 +1,12 @@
+# /etc/systemd/system/laverna-backup.timer
+[Unit]
+Description=Daily LavernaEvents database backup
+
+[Timer]
+# Server clock is UTC on a default VPS: 21:00 UTC = 02:30 Asia/Kolkata.
+OnCalendar=*-*-* 21:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

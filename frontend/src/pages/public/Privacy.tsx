@@ -82,6 +82,7 @@ const SECTIONS: LegalSection[] = [
       "Razorpay, to process payments.",
       "Fast2SMS, to send SMS messages and one-time codes.",
       "Brevo, to send email.",
+      "Sentry, to record technical errors so we can fix them. These reports are scrubbed before they are sent: they do not include your name, phone number, email, password, cookies, or what you typed.",
       "Cloudflare R2 and Cloudflare's network, to store and deliver photos and other files.",
       "Hostinger, for the servers and database that run the Service.",
       ...TEMPORARY_HOSTS,
@@ -99,7 +100,14 @@ const SECTIONS: LegalSection[] = [
   {
     title: "How long we keep it",
     paragraphs: [
-      `We keep your account details while your account is open. Events, guest lists, photos and videos stay until you delete them or ask us to, and we do not delete them automatically, so please remove anything you no longer need. The one exception is face data, which is deleted ${legal.faceDataRetentionDays} days after the event date (see "Photos, faces and selfies" above). Payment records are kept for as long as the law and our accounting require.`,
+      `We keep your account details while your account is open. Events, guest lists, photos and videos stay until you delete them or ask us to, and we do not delete them automatically, so please remove anything you no longer need. The one exception is face data, which is deleted ${legal.faceDataRetentionDays} days after the event date (see "Photos, faces and selfies" above).`,
+      // LAWYER: confirm the account-deletion and payment-record wording below
+      // (what is erased, what is kept, no refund on deletion, retention period).
+      "You can delete your account yourself, at any time, in Account settings. This erases your name, email, mobile number and profile photo, and everything you created: events, guest lists, invitations, photos and videos, templates and notifications. It cannot be undone. If you have a paid plan, it ends when the account is deleted and we do not refund it; the screen tells you this before you confirm.",
+      "Payment and invoice records (the amount, date, plan and order reference) are kept for as long as the law and our accounting require. After you delete your account they are no longer linked to your name or contact details.",
+      // LAWYER: confirm that keeping reviews after account deletion is acceptable
+      // (they are not linked to an account) and that the wording is right.
+      "A review you wrote on our website is kept even after you delete your account, because it is not linked to your account, only to the display name you typed. If you want a review removed, email us and we will remove it.",
     ],
   },
   {
@@ -111,7 +119,7 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Your choices",
     paragraphs: [
-      `You can view and update your name and photo in Account settings, and delete photos from a gallery yourself. To ask us to correct or delete other information, including a guest's details, your account or a review you wrote, email ${contact.email}. Where India's Digital Personal Data Protection Act, 2023 or other law gives you rights over your data, we will honour them. Guests who do not want to receive invitations can use the button on their invitation page, or tell the organizer or us.`,
+      `You can view and update your name and photo in Account settings, delete photos from a gallery yourself, and delete your whole account there. To ask us to correct or delete other information, including a guest's details, your account or a review you wrote, email ${contact.email}. Where India's Digital Personal Data Protection Act, 2023 or other law gives you rights over your data, we will honour them. Guests who do not want to receive invitations can use the button on their invitation page, or tell the organizer or us.`,
     ],
   },
   {

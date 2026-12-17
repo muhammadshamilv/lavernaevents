@@ -67,6 +67,15 @@ class User(AbstractBaseUser, PermissionsMixin):
     # login, on every authenticated request and on token refresh, so a
     # suspended user is locked out immediately (separate from is_active,
     # which Django's own auth system also uses).
+    # Set when the account was erased on request (users/anonymize.py). The
+    # row stays so that payment, top-up and subscription records keep their
+    # (PROTECT) link; every personal field is replaced.
+    anonymized_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
     is_suspended = models.BooleanField(
         default=False,
         help_text="Set by an admin to block this user from logging in.",

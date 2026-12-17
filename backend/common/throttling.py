@@ -47,6 +47,8 @@ VIEW_RULES = {
     "ForgotPasswordView": (("password_reset", "ip"), ("password_reset_ident", "ident")),
     "ResetPasswordView": (("password_reset", "ip"), ("password_reset_ident", "ident")),
     "UserTokenRefreshView": (("refresh", "ip"),),
+    # Checks the password, so it is limited like a login
+    "DeleteAccountView": (("login", "ip"),),
     # Public guest pages
     "InvitationResponsePageView": (("guest_public", "ip"),),
     "InvitationCalendarView": (("guest_public", "ip"),),
@@ -186,13 +188,20 @@ class RouteThrottle(BaseThrottle):
 
         limit, window = parsed
         now = time.time()
-        history = [t for t in cache.get(key, []) if t > now - window]
 
-        if len(history) >= limit:
-            return max(1, int(history[0] + window - now) + 1)
+        try:
+            history = [t for t in cache.get(key, []) if t > now - window]
 
-        history.append(now)
-        cache.set(key, history, window)
+            if len(history) >= limit:
+                return max(1, int(history[0] + window - now) + 1)
+
+            history.append(now)
+            cache.set(key, history, window)
+        except Exception:  # noqa: BLE001 - cache (Redis) down
+            # Fail open: a cache outage must not take the whole API down.
+            # Readiness (/api/health/ready/) reports the cache as failing.
+            logger.error("Throttle cache unavailable; request not rate limited.", exc_info=True)
+
         return None
 
     def allow_request(self, request, view):

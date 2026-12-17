@@ -20,6 +20,7 @@ from config.startup_checks import (
     check_otp_sms_env,
     check_payments_env,
     check_production_env,
+    check_web_security_env,
 )
 
 # --------------------------------------------------
@@ -301,9 +302,11 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # proxy (same origin), so CORS is not even used. These are kept for local
 # development and as a fallback.
 
+# Production: empty unless set (the browser talks to the API through the
+# frontend host, so CORS is normally not needed at all).
 CORS_ALLOWED_ORIGINS = config(
     "CORS_ALLOWED_ORIGINS",
-    default="http://localhost:5173,http://127.0.0.1:5173",
+    default="http://localhost:5173,http://127.0.0.1:5173" if DEBUG else "",
     cast=Csv(),
 )
 
@@ -319,6 +322,12 @@ if RENDER_EXTERNAL_HOSTNAME:
     _render_origin = f"https://{RENDER_EXTERNAL_HOSTNAME}"
     if _render_origin not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append(_render_origin)
+
+# Cookie-authenticated writes (POST/PUT/PATCH/DELETE) must come from one of
+# these origins, the frontend origin (FRONTEND_URL) or the request's own host
+# (users/authentication.py). CSRF_TRUSTED_ORIGINS MUST therefore include the
+# frontend domain (for example https://lavernaevents.com), or those writes
+# return 403 when the frontend host differs from the API host.
 
 # --------------------------------------------------
 # Django REST Framework
@@ -439,6 +448,11 @@ if REDIS_URL:
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
             "LOCATION": REDIS_URL,
+            # Own key prefix, so the cache can share a Redis database with the
+            # Celery broker without ever touching its keys.
+            "KEY_PREFIX": "laverna",
+            # A Redis outage must fail fast, not hang every request.
+            "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
         }
     }
 else:
@@ -478,8 +492,15 @@ SIMPLE_JWT = {
     ),
     "AUTH_HEADER_TYPES": ("Bearer",),
     "UPDATE_LAST_LOGIN": True,
+    # Every refresh issues a new refresh token and blacklists the old one.
+    # A second tab that still holds the old token is let in for
+    # REFRESH_REUSE_GRACE_SECONDS (decided from BlacklistedToken.blacklisted_at
+    # in the database, so it works on every host); see users/views.py.
+    "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
 }
+
+REFRESH_REUSE_GRACE_SECONDS = config("REFRESH_REUSE_GRACE_SECONDS", default=30, cast=int)
 
 # --------------------------------------------------
 # Auth Cookies
@@ -496,6 +517,14 @@ AUTH_COOKIE_SAMESITE = config(
     default="Lax",
 )
 
+check_web_security_env(
+    debug=DEBUG,
+    allowed_hosts=ALLOWED_HOSTS,
+    csrf_origins=CSRF_TRUSTED_ORIGINS,
+    cors_origins=CORS_ALLOWED_ORIGINS,
+    samesite=AUTH_COOKIE_SAMESITE,
+)
+
 # --------------------------------------------------
 # Production security (only when DEBUG is False)
 # --------------------------------------------------
@@ -504,7 +533,7 @@ if not DEBUG:
     # Render terminates TLS and forwards the original scheme in this header.
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=True, cast=bool)
-    SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]
+    SECURE_REDIRECT_EXEMPT = [r"^api/health/(ready/)?$"]
 
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
@@ -514,10 +543,15 @@ if not DEBUG:
     SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
     X_FRAME_OPTIONS = "DENY"
 
-    # Leave 0 while on *.onrender.com / *.pages.dev. Raise it (for example
-    # 31536000) only once you are on your own domain with HTTPS everywhere.
-    SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
+    # One year by default. Set SECURE_HSTS_SECONDS=0 to switch it off (for
+    # example while testing on a host without working HTTPS).
+    SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=31536000, cast=int)
+    # Off by default: through a proxy on the apex domain it would pin every
+    # subdomain to HTTPS. Turn on only when all subdomains are HTTPS.
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = (
+        config("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False, cast=bool)
+        and SECURE_HSTS_SECONDS > 0
+    )
     SECURE_HSTS_PRELOAD = False
 
 # --------------------------------------------------
@@ -602,8 +636,25 @@ check_payments_env(
 # Celery
 # --------------------------------------------------
 
-CELERY_BROKER_URL = config("CELERY_BROKER_URL", default="redis://localhost:6379/0")
-CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default="redis://localhost:6379/0")
+# Broker: CELERY_BROKER_URL, else REDIS_URL, else a local Redis. Results use
+# the broker unless CELERY_RESULT_BACKEND says otherwise.
+CELERY_BROKER_URL = config("CELERY_BROKER_URL", default="") or REDIS_URL or "redis://localhost:6379/0"
+CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default="") or CELERY_BROKER_URL
+CELERY_RESULT_EXPIRES = 3600
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# One job at a time per worker process: a face scan can run for minutes, and a
+# prefetched job would wait behind it.
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_WORKER_MAX_TASKS_PER_CHILD = 200  # recycles the process; bounds memory growth of dlib/numpy
+# Face scanning runs in a Celery worker when a broker is configured (REDIS_URL
+# or CELERY_BROKER_URL set in the environment); the web request then only
+# enqueues. Without one, the old in-process thread is the fallback.
+FACE_SCAN_IN_CELERY = config(
+    "FACE_SCAN_IN_CELERY",
+    default=bool(REDIS_URL or config("CELERY_BROKER_URL", default="")),
+    cast=bool,
+)
+
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -636,3 +687,42 @@ LOGGING = {
         },
     },
 }
+
+# --------------------------------------------------
+# Health checks
+# --------------------------------------------------
+# /api/health/        liveness: answers 200 if the process is up. Point the
+#                     uptime monitor here.
+# /api/health/ready/  readiness: database, cache and broker. The answer is
+#                     remembered for HEALTH_READY_CACHE_SECONDS so polling it
+#                     cannot load the database. Storage is only checked when
+#                     HEALTH_CHECK_STORAGE=True (it makes a call to the bucket).
+HEALTH_READY_CACHE_SECONDS = config("HEALTH_READY_CACHE_SECONDS", default=30, cast=int)
+HEALTH_CHECK_STORAGE = config("HEALTH_CHECK_STORAGE", default=False, cast=bool)
+
+# --------------------------------------------------
+# Error reporting (Sentry)
+# --------------------------------------------------
+# Off while SENTRY_DSN is empty. No personal data is sent (config/observability.py).
+SENTRY_DSN = config("SENTRY_DSN", default="")
+SENTRY_ENVIRONMENT = config("SENTRY_ENVIRONMENT", default="production")
+SENTRY_RELEASE = config("SENTRY_RELEASE", default="")
+SENTRY_TRACES_SAMPLE_RATE = config("SENTRY_TRACES_SAMPLE_RATE", default=0.0, cast=float)
+
+if SENTRY_DSN:
+    from config.observability import init_sentry
+
+    init_sentry(
+        dsn=SENTRY_DSN,
+        environment=SENTRY_ENVIRONMENT,
+        release=SENTRY_RELEASE,
+        traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
+    )
+
+# --------------------------------------------------
+# Heartbeat (external "dead man's switch" monitor)
+# --------------------------------------------------
+# A beat job requests this URL every few minutes. If beat or the worker stops,
+# the monitor stops hearing from it and alerts. Off while empty. The URL is a
+# secret (it identifies the monitor): never logged.
+HEARTBEAT_URL = config("HEARTBEAT_URL", default="")

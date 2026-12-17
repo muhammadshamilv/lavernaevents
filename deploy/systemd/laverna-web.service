@@ -1,0 +1,35 @@
+# /etc/systemd/system/laverna-web.service
+[Unit]
+Description=LavernaEvents web (gunicorn)
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=laverna
+# nginx (www-data) must be able to open the socket.
+Group=www-data
+RuntimeDirectory=laverna
+RuntimeDirectoryMode=0750
+WorkingDirectory=/srv/laverna/current/backend
+EnvironmentFile=/srv/laverna/shared/laverna.env
+ExecStart=/srv/laverna/current/backend/venv/bin/gunicorn config.wsgi:application \
+    --bind unix:/run/laverna/gunicorn.sock --umask 007 \
+    --workers 3 --threads 2 --timeout 90 --graceful-timeout 30 \
+    --max-requests 2000 --max-requests-jitter 200 \
+    --access-logfile - --error-logfile -
+Restart=always
+RestartSec=3
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/laverna/shared
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

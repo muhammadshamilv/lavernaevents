@@ -337,9 +337,9 @@ def _schedule_face_scan() -> None:
     """Never let a scanning problem turn a successful upload into an error."""
 
     try:
-        from .face_scan import start_background_scan
+        from .face_scan import request_scan
 
-        start_background_scan()
+        request_scan()
     except Exception:
         logger.warning("Could not start the face scan.", exc_info=True)
 

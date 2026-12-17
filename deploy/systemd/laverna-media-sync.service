@@ -1,0 +1,26 @@
+# /etc/systemd/system/laverna-media-sync.service  (run by laverna-media-sync.timer)
+# Copies new media files to a second private bucket. R2 has no object versioning,
+# so this is the only protection against deleting or overwriting a photo by mistake.
+#
+# `rclone copy --ignore-existing` ONLY ADDS files. It never deletes and never
+# overwrites in the copy bucket, so a file deleted from the live bucket stays in the
+# copy (clean it by hand when you are sure; see docs/14, section 8).
+[Unit]
+Description=LavernaEvents media copy to the second private bucket
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=laverna
+Group=laverna
+EnvironmentFile=/srv/laverna/shared/rclone-media.env
+ExecStart=/bin/sh -c 'exec /usr/bin/rclone copy "SRC:$${MEDIA_SRC_BUCKET}" "DST:$${MEDIA_COPY_BUCKET}" --ignore-existing --transfers 8 --checkers 16 --fast-list --stats-one-line -v'
+ExecStartPost=/bin/sh -c 'if [ -n "$${MEDIA_SYNC_PING_URL}" ]; then /usr/bin/curl -fsS -m 10 --retry 2 -o /dev/null "$${MEDIA_SYNC_PING_URL}" || true; fi'
+TimeoutStartSec=6h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

@@ -97,3 +97,44 @@ def check_otp_sms_env(*, debug: bool, otp_delivery: str, values: dict) -> None:
             + ", ".join(missing)
             + ". Set them, or remove sms from OTP_DELIVERY."
         )
+
+
+def check_web_security_env(
+    *, debug: bool, allowed_hosts: list, csrf_origins: list, cors_origins: list, samesite: str
+) -> None:
+    """Strict host, origin and cookie settings.
+
+    * SameSite=None is refused always (it would make every cookie-authenticated
+      write cross-site; the Origin check in users/authentication.py is a second
+      line of defence, not a licence).
+    * With DEBUG off: ALLOWED_HOSTS must hold a real public host (no "*", not
+      only localhost); trusted and CORS origins must be https:// and not "*".
+    """
+
+    problems = []
+
+    if (samesite or "").strip().lower() not in ("lax", "strict"):
+        problems.append("AUTH_COOKIE_SAMESITE must be Lax or Strict.")
+
+    if not debug:
+        hosts = [h.strip() for h in allowed_hosts if h.strip()]
+        public = [h for h in hosts if h not in ("localhost", "127.0.0.1", "[::1]")]
+
+        if any(h in ("*", ".") for h in hosts):
+            problems.append("DJANGO_ALLOWED_HOSTS must not contain a wildcard.")
+        elif not public:
+            problems.append(
+                "DJANGO_ALLOWED_HOSTS lists only localhost. Set it to your public host names."
+            )
+
+        for name, origins in (
+            ("CSRF_TRUSTED_ORIGINS", csrf_origins),
+            ("CORS_ALLOWED_ORIGINS", cors_origins),
+        ):
+            bad = [o for o in origins if not o.strip().startswith("https://")]
+
+            if bad:
+                problems.append(f"{name} must hold https:// origins only.")
+
+    if problems:
+        raise ImproperlyConfigured("Web security settings are unsafe. " + " ".join(problems))
