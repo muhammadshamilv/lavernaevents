@@ -1,10 +1,11 @@
+from common.admin_mixins import NoDeleteAdminMixin
 from django.contrib import admin
 
 from .models import Event
 
 
 @admin.register(Event)
-class EventAdmin(admin.ModelAdmin):
+class EventAdmin(NoDeleteAdminMixin, admin.ModelAdmin):
     """Admin configuration for events."""
 
     list_display = (

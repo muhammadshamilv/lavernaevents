@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Max
+from common.file_cleanup import delete_files_on_commit, stored_files
 from memberships.utils import LimitExceededError, check_guest_limit, get_effective_plan
 
 from .models import Guest, GuestCategory
@@ -81,9 +82,15 @@ def update_guest(guest: Guest, validated_data: dict) -> Guest:
 
 
 def delete_guest(guest: Guest) -> None:
-    """Permanently delete a guest."""
+    """Permanently delete a guest (their invitations cascade), and after the
+    commit the invitation card images and PDFs."""
 
-    guest.delete()
+    from invitations.models import Invitation
+
+    with transaction.atomic():
+        files = stored_files(Invitation.objects.filter(guest=guest), "image_file", "pdf_file")
+        guest.delete()
+        delete_files_on_commit(files)
 
 
 # --------------------------------------------------

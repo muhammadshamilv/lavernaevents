@@ -1,10 +1,11 @@
+from common.admin_mixins import NoDeleteAdminMixin
 from django.contrib import admin
 
 from .models import Guest, GuestCategory
 
 
 @admin.register(Guest)
-class GuestAdmin(admin.ModelAdmin):
+class GuestAdmin(NoDeleteAdminMixin, admin.ModelAdmin):
     """Admin configuration for guests."""
 
     list_display = (

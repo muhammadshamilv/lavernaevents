@@ -1,3 +1,4 @@
+from common.admin_mixins import NoDeleteAdminMixin
 from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
@@ -6,7 +7,7 @@ from .models import MobileOTP, User
 
 
 @admin.register(User)
-class CustomUserAdmin(UserAdmin):
+class CustomUserAdmin(NoDeleteAdminMixin, UserAdmin):
     """Admin configuration for the custom User model."""
 
     model = User

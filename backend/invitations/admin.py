@@ -1,3 +1,4 @@
+from common.admin_mixins import NoDeleteAdminMixin
 from django.contrib import admin
 
 from .models import ActiveFilledTemplate, Invitation, InvitationTemplate, TemplateCustomField
@@ -19,7 +20,7 @@ class TemplateCustomFieldInline(admin.TabularInline):
 
 
 @admin.register(InvitationTemplate)
-class InvitationTemplateAdmin(admin.ModelAdmin):
+class InvitationTemplateAdmin(NoDeleteAdminMixin, admin.ModelAdmin):
     """Admin configuration for the invitation template catalog."""
 
     list_display = (

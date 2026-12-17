@@ -1,10 +1,11 @@
+from common.admin_mixins import NoDeleteAdminMixin
 from django.contrib import admin
 
 from .models import FaceEmbedding, GalleryMedia
 
 
 @admin.register(GalleryMedia)
-class GalleryMediaAdmin(admin.ModelAdmin):
+class GalleryMediaAdmin(NoDeleteAdminMixin, admin.ModelAdmin):
     list_display = ("event", "media_type", "face_scan_status", "is_featured", "uploaded_by", "file_size", "created_at")
     list_filter = ("media_type", "face_scan_status", "is_featured")
     search_fields = ("event__name", "caption")

@@ -6,8 +6,9 @@ from django.db.models import Count, F, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.db.models.functions import TruncDate
 from django.utils import timezone
-from common.file_cleanup import delete_files_on_commit, event_files, stored_files
+from common.file_cleanup import delete_files_on_commit, stored_files
 from events.models import Event
+from events.services import delete_event
 from gallery.models import GalleryMedia
 from invitations.models import InvitationTemplate
 from memberships.models import MembershipPlan, Subscription
@@ -157,25 +158,61 @@ def delete_user(actor, user: User) -> None:
     if _is_active_admin(user) and not _other_active_admins_exist(user.pk):
         raise AdminError("This is the last active admin, so it can't be deleted.", code="last_admin")
 
+    _check_user_can_be_deleted(user)
+
     try:
         with transaction.atomic():
-            files = (
-                event_files(Event.objects.filter(organizer=user))
-                + stored_files(User.objects.filter(pk=user.pk), "profile_image")
-                + stored_files(
-                    InvitationTemplate.objects.filter(owner=user), "preview_image", "background_image"
-                )
+            files = stored_files(User.objects.filter(pk=user.pk), "profile_image") + stored_files(
+                InvitationTemplate.objects.filter(owner=user), "preview_image", "background_image"
             )
+            # Events first, as delete-my-account does: their cascade removes
+            # the invitations that PROTECT the user's own templates, and
+            # delete_event removes their files after the outer commit.
+            for event in Event.objects.filter(organizer=user):
+                delete_event(event)
             user_pk = user.pk
             user.delete()
             delete_files_on_commit(files)
-    except ProtectedError:
-        raise AdminError(
-            "This user has payment or other records that must be kept. Suspend the account instead.",
-            code="in_use",
-        )
+    except ProtectedError as error:
+        raise AdminError(_protected_message(error), code="in_use")
 
     logger.info("Admin %s deleted user %s.", actor.pk, user_pk)
+
+
+PAYMENT_RECORDS_MESSAGE = (
+    "This user has payment records that must be kept, so the account can't be deleted. "
+    "Suspend the account instead."
+)
+
+
+def _check_user_can_be_deleted(user: User) -> None:
+    """Refuse, with the real reason, before anything is deleted."""
+
+    from invitations.models import Invitation
+
+    # The same rows that PROTECT the user. Subscriptions (free or paid)
+    # cascade with the user, as before.
+    if Payment.objects.filter(user=user).exists() or TopupPurchase.objects.filter(user=user).exists():
+        raise AdminError(PAYMENT_RECORDS_MESSAGE, code="in_use")
+
+    if Invitation.objects.filter(template__owner=user).exclude(event__organizer=user).exists():
+        raise AdminError(
+            "One of this user's invitation templates is used by another organizer's invitations, "
+            "so the account can't be deleted. Suspend the account instead.",
+            code="template_in_use",
+        )
+
+
+def _protected_message(error: ProtectedError) -> str:
+    names = sorted({str(obj._meta.verbose_name_plural) for obj in error.protected_objects})
+
+    if not names:
+        return "This user has records that must be kept, so the account can't be deleted. Suspend the account instead."
+
+    return (
+        f"This user can't be deleted because these records must be kept: {', '.join(names)}. "
+        "Suspend the account instead."
+    )
 
 
 # --------------------------------------------------
@@ -206,8 +243,17 @@ def delete_plan(actor, plan: MembershipPlan) -> None:
 
 
 def delete_template(actor, template) -> None:
+    """Delete a template, and after the commit its preview and background images."""
+
+    template_pk = template.pk
+
     try:
-        template.delete()
+        with transaction.atomic():
+            files = stored_files(
+                InvitationTemplate.objects.filter(pk=template_pk), "preview_image", "background_image"
+            )
+            template.delete()
+            delete_files_on_commit(files)
     except ProtectedError:
         raise AdminError(
             "This template is used by existing invitations, so it can't be deleted. "
@@ -215,7 +261,7 @@ def delete_template(actor, template) -> None:
             code="in_use",
         )
 
-    logger.info("Admin %s deleted invitation template %s.", actor.pk, template.pk)
+    logger.info("Admin %s deleted invitation template %s.", actor.pk, template_pk)
 
 
 # --------------------------------------------------

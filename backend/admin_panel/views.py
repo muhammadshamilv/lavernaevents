@@ -46,6 +46,7 @@ ADMIN_ERROR_STATUS_MAP = {
     "cannot_modify_self": status.HTTP_400_BAD_REQUEST,
     "last_admin": status.HTTP_409_CONFLICT,
     "in_use": status.HTTP_409_CONFLICT,
+    "template_in_use": status.HTTP_409_CONFLICT,
 }
 
 
