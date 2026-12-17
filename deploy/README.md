@@ -8,8 +8,8 @@ no secrets, no real values. Copy, edit, install. The step-by-step guide is
 |---|---|
 | `env/laverna.env.example` | `/srv/laverna/shared/laverna.env` (mode 600, owner `laverna`) |
 | `env/rclone-media.env.example` | `/srv/laverna/shared/rclone-media.env` (mode 600; only for the media copy, docs/14 section 8) |
-| `nginx/laverna.conf`, `nginx/security-headers.conf` | `/etc/nginx/sites-available/`, `/etc/nginx/snippets/` |
-| `systemd/*.service`, `*.timer` | `/etc/systemd/system/` |
+| `nginx/laverna.conf`; `nginx/proxy.conf`, `nginx/proxy-headers.conf`, `nginx/security-headers.conf` | `/etc/nginx/sites-available/`; `/etc/nginx/snippets/laverna-*.conf` |
+| `systemd/*.service`, `*.timer` | `/etc/systemd/system/` (`laverna-selfie.service` must be installed, with the sudoers file, before a deploy with this kit) |
 | `logrotate/laverna` | `/etc/logrotate.d/laverna` |
 | `scripts/build-release.sh` | run on your laptop / CI to make a release tarball |
 | `scripts/deploy.sh`, `rollback.sh`, `manage.sh`, `lib.sh` | `/srv/laverna/bin/` |

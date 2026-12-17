@@ -1,0 +1,46 @@
+# /etc/systemd/system/laverna-selfie.service
+# Guest selfie search only (nginx sends POST /api/qr/<token>/selfie/ here).
+# dlib is CPU-heavy and not thread-safe, so this pool runs one thread per
+# worker and is kept apart from laverna-web: a burst of selfies queues here
+# instead of slowing every other page (load test B1/B2, docs/18 R1).
+# Same code, same env file as laverna-web; only the socket and the flags differ.
+[Unit]
+Description=LavernaEvents selfie search (gunicorn)
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=laverna
+# nginx (www-data) must be able to open the socket (same as laverna-web).
+Group=www-data
+# Its own runtime directory: systemd deletes a unit's RuntimeDirectory when
+# that unit stops, so sharing /run/laverna would remove the web socket.
+RuntimeDirectory=laverna-selfie
+RuntimeDirectoryMode=0750
+WorkingDirectory=/srv/laverna/current/backend
+EnvironmentFile=/srv/laverna/shared/laverna.env
+ExecStart=/srv/laverna/current/backend/venv/bin/gunicorn config.wsgi:application \
+    --bind unix:/run/laverna-selfie/gunicorn.sock --umask 007 \
+    --workers 2 --threads 1 --timeout 60 --graceful-timeout 30 \
+    --max-requests 500 --max-requests-jitter 50 \
+    --access-logfile - --error-logfile -
+Restart=always
+RestartSec=3
+# 2 workers x ~640 MB worst case measured (docs/18 section 6) + the master.
+# Above this the kernel kills a worker inside this unit only; gunicorn starts
+# a new one and the rest of the site is untouched.
+MemoryMax=1536M
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/laverna/shared
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

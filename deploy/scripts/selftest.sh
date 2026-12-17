@@ -23,7 +23,8 @@ mk() {
   tar -czf "$T/$1.tar.gz" -C "$T/pkg" "laverna-$1"
 }
 A=20260101T000000Z-aaa; B=20260102T000000Z-bbb; C=20260103T000000Z-ccc; D=20260104T000000Z-ddd
-for id in $A $B $C $D; do mk $id; done
+E=20260105T000000Z-eee; F=20260106T000000Z-fff
+for id in $A $B $C $D $E $F; do mk $id; done
 
 export LAVERNA_ROOT="$T/root" LAVERNA_SYSTEMCTL="$T/systemctl" LAVERNA_SMOKE="test -f $T/healthy" LAVERNA_KEEP_RELEASES=2
 touch "$T/healthy"
@@ -40,7 +41,10 @@ echo "second deploy"
 [ "$(tr -d '[:space:]' < "$T/root/shared/previous-release")" = "$A" ] && ok "previous release recorded" || bad "previous release recorded"
 check "a backup ran before migrating" grep -q "manage backup_database" "$T/calls.log"
 check "migrate ran" grep -q "manage migrate --no-input" "$T/calls.log"
-check "all three units were restarted" bash -c "[ \$(grep -c '^systemctl restart' '$T/calls.log') -ge 6 ]"
+check "all four units were restarted" bash -c "[ \$(grep -c '^systemctl restart' '$T/calls.log') -ge 8 ]"
+for unit in laverna-web laverna-selfie laverna-worker laverna-beat; do
+  check "$unit was restarted" grep -qx "systemctl restart $unit" "$T/calls.log"
+done
 
 echo "a release that does not become healthy is rolled back"
 rm "$T/healthy"
@@ -68,6 +72,34 @@ check "a missing env file is refused" bash -c "! LAVERNA_ENV_FILE=/nonexistent '
 echo "manage.sh runs the live release"
 "$HERE/manage.sh" showmigrations >/dev/null 2>&1
 check "manage.sh passed the arguments through" bash -c "tail -1 '$T/calls.log' | grep -q 'manage showmigrations'"
+
+echo "the real smoke test asks both gunicorn sockets"
+# A stub curl: records the socket it was given; fails for sockets listed in bad-sockets.
+mkdir -p "$T/stubbin"; : > "$T/bad-sockets"
+cat > "$T/stubbin/curl" <<STUB
+#!/usr/bin/env bash
+sock=""
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = "--unix-socket" ]; then sock="\$2"; shift; fi
+  shift
+done
+echo "curl \$sock" >> "$T/calls.log"
+! grep -qx "\$sock" "$T/bad-sockets"
+STUB
+chmod +x "$T/stubbin/curl"
+smoke_env() { env -u LAVERNA_SMOKE PATH="$T/stubbin:$PATH" LAVERNA_SMOKE_TRIES=1 \
+  LAVERNA_SOCKETS="$T/web.sock $T/selfie.sock" "$@"; }
+: > "$T/calls.log"
+smoke_env "$HERE/deploy.sh" "$T/$E.tar.gz" --skip-face >/dev/null 2>&1
+[ "$(live)" = "$E" ] && ok "deploy with both pools healthy" || bad "deploy with both pools healthy"
+check "the web socket was asked" grep -qx "curl $T/web.sock" "$T/calls.log"
+check "the selfie socket was asked" grep -qx "curl $T/selfie.sock" "$T/calls.log"
+
+echo "a release whose selfie pool is not healthy is rolled back"
+echo "$T/selfie.sock" > "$T/bad-sockets"
+smoke_env "$HERE/deploy.sh" "$T/$F.tar.gz" --skip-face >/dev/null 2>&1; rc=$?
+[ "$rc" -ne 0 ] && ok "deploy exits non-zero" || bad "deploy exits non-zero"
+[ "$(live)" = "$E" ] && ok "the previous release is live again" || bad "the previous release is live again"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

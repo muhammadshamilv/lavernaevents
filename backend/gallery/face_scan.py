@@ -20,6 +20,7 @@ Every function that reads or writes models imports them lazily so this
 module can be imported without Django being fully set up.
 """
 
+import importlib.util
 import json
 import logging
 import os
@@ -96,6 +97,9 @@ def _load_library():
 
 
 def face_search_available() -> bool:
+    """Imports the library for real. For workers that are about to use it
+    (the scan command); status pages use face_library_installed()."""
+
     try:
         _load_library()
         return True
@@ -103,16 +107,37 @@ def face_search_available() -> bool:
         return False
 
 
-def video_scan_available() -> bool:
-    """Videos can be scanned when OpenCV (which reads video files) is
-    installed. Without it videos are simply left alone - photos still work."""
+def _installed(module_name: str) -> bool:
+    """True when the module can be found, WITHOUT importing it."""
 
     try:
-        import cv2  # noqa: F401
-    except ImportError:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError):
         return False
 
-    return True
+
+# face_recognition needs its model package and dlib; without the models it
+# calls quit() on import.
+FACE_LIBRARY_MODULES = ("face_recognition", "face_recognition_models", "dlib")
+
+
+def face_library_installed() -> bool:
+    """Whether face search is installed on this server, checked without
+    importing it: importing loads dlib and its models (about 125 MB) into the
+    web worker that answers the status page (load test B8). A broken install
+    still fails where faces are really processed (the scan marks the photo
+    FAILED, a selfie answers "temporarily unavailable")."""
+
+    return all(_installed(name) for name in FACE_LIBRARY_MODULES)
+
+
+def video_scan_available() -> bool:
+    """Videos can be scanned when OpenCV (which reads video files) is
+    installed. Without it videos are simply left alone - photos still work.
+    Checked without importing cv2, so uploads and status pages do not load
+    it; the scan imports it when it reads a video."""
+
+    return _installed("cv2")
 
 
 def scannable_media_types() -> list[str]:
@@ -604,7 +629,7 @@ def get_face_scan_summary(event) -> dict:
     return {
         **counts,
         "faces_found": FaceEmbedding.objects.filter(media__event=event).count(),
-        "available": face_search_available(),
+        "available": face_library_installed(),
         "videos_supported": video_scan_available(),
         "plan_enabled": organizer_has_face_search(event.organizer),
         # Past the face-data retention window: no scanning, no selfie search.

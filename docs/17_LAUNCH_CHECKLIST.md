@@ -10,9 +10,10 @@ docs/13 (jobs), docs/11 (headers, deployment notes).
 
 ## A. Before you order or size anything
 
-- [ ] **VPS plan with at least 4 GB RAM; 8 GB recommended.** The face worker holds the face
-      model and decodes full-size photos; the worker unit is capped at 2 GB (`MemoryMax`),
-      gunicorn runs 3 workers, Postgres and Redis need room too.
+- [ ] **VPS plan: 8 GB RAM and 4 vCPU recommended; 4 GB only as a fallback** (docs/14 section 0,
+      from the load test docs/18 section 6): web pool 1.0 GB (3 × 320 MB), selfie pool 1.0 GB
+      (2 × 500 MB, capped at 1536 MB), Celery worker capped at 2 GB, Postgres/Redis/nginx/OS 1.4 GB:
+      5.4 GB, 6.2 GB with headroom. On 4 GB: one selfie worker, selfie cap 2, Celery concurrency 1.
 - [ ] Domain bought; `app.example.com` replaced everywhere you copied a template.
 - [ ] R2: **three** private buckets plus one public: `media` (public domain), `laverna-backups`
       (private, database dumps), `laverna-media-copy` (private, media copy). Separate API token per
@@ -81,9 +82,20 @@ docs/13 (jobs), docs/11 (headers, deployment notes).
       each alerts when silent. Stopping beat for 15 minutes triggered the alert.
 - [ ] Sentry DSNs set for backend and frontend build; a test error arrives with nothing personal.
 - [ ] Disk above 80 % and memory above 90 % alert exists.
-- [ ] **Selfie search latency:** it runs inside the web request. Watch the p95 of the selfie
-      endpoint in the nginx log and web-worker memory during the first real event. If slow, the
-      move to a worker is the known next step.
+- [ ] **Both gunicorn services run:** `systemctl is-active laverna-web laverna-selfie`; the
+      selfie unit and its sudoers line were installed before the first four-unit deploy (docs/14 §6).
+- [ ] **Staging selfie re-run** (docs/18 section 9, scenarios b, b2, b3) through nginx with the
+      selfie pool: **0** `SIGSEGV`/`SIGABRT` in `journalctl -u laverna-selfie -u laverna-web`;
+      selfie p95 < 10 s below the cap; above it, immediate 503 "busy" (not timeouts); RSVP/health
+      probe p95 unchanged while selfies run. Measure selfies/s at saturation and set the cap to
+      `floor(6.7 × selfies/s)` in `laverna.conf`.
+- [ ] **Selfie worker memory with real 8 MB camera photos:** watch `systemctl status laverna-selfie`
+      (memory against `MemoryMax=1536M`) and `journalctl -u laverna-selfie` for `SIGKILL` during the
+      staging run. If it gets near `MemoryMax`, consider downscaling the selfie on the server before
+      matching (not built).
+- [ ] **Selfie search latency:** it runs inside the request, in the selfie pool. Watch the p95 of the
+      selfie endpoint and the count of 503s on it in the nginx log during the first real event. If
+      the cap is hit often, add a selfie worker (if CPU allows) or move selfie search to a worker.
 - [ ] Migration from Supabase/Render/Pages: docs/16 rehearsed on a copy, freeze window announced.
       **(not verified: never rehearsed)**
 
@@ -91,7 +103,7 @@ docs/13 (jobs), docs/11 (headers, deployment notes).
 
 Go only if every box in A to E is ticked or consciously accepted. Known accepted risks are listed in
 `PHASE_LOG.md` (Phase 5 "Not verified / not done"). No-go for any of: restore drill not done, real payment
-not tested, `LAWYER:` review not done, no 4 GB RAM.
+not tested, `LAWYER:` review not done, no 4 GB RAM, selfie pool not installed.
 
 ---
 
@@ -116,8 +128,8 @@ Keep the Razorpay dashboard, Sentry, the uptime monitor and an SSH session open.
 - [ ] **CSP Report-Only console warnings:** open the site on desktop and a phone, log in, buy, upload,
       scan; list every "Content-Security-Policy-Report-Only" warning, add the legitimate sources,
       repeat. Decide on enforcing only after 48 hours of silence.
-- [ ] **Memory and CPU:** `systemctl status laverna-worker` (below the 2 GB cap), `free -m`; no OOM
-      lines in `dmesg`. Selfie p95 from the nginx log.
+- [ ] **Memory and CPU:** `systemctl status laverna-worker laverna-selfie` (below their 2 GB and
+      1536 MB caps), `free -m`; no OOM lines in `dmesg`. Selfie p95 and selfie 503s from the nginx log.
 - [ ] **SMS and email:** a delivery report for the first real invitations; Fast2SMS balance; Brevo
       sending quota.
 - [ ] **Auth:** register, OTP, login, refresh (stay logged in past an access-token lifetime),

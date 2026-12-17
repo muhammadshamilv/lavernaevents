@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import threading
 from pathlib import Path
 
 import qrcode
@@ -20,6 +21,13 @@ from reportlab.pdfgen import canvas
 from .models import EventQRCode, GuestSelfieSession
 
 logger = logging.getLogger(__name__)
+
+# dlib's face detector and encoder are not safe to run from two threads of
+# one process at once: under gunicorn gthread workers that crashed workers
+# with SIGSEGV/SIGABRT (load test B1). Every face_recognition call made by
+# selfie search runs under this process-wide lock. Decoding the image and
+# comparing encodings (numpy) stay outside it.
+_DLIB_LOCK = threading.Lock()
 
 # How close two face encodings must be to count as the same person.
 # face_recognition suggests 0.6 as its default, but that is loose enough to
@@ -299,14 +307,17 @@ def _load_selfie_array(selfie_file):
 def _largest_face_encoding(face_recognition, image_array):
     """The encoding of the biggest face in the selfie. If a bystander
     sneaks into the frame, the person holding the phone is almost always
-    the closest, i.e. the largest."""
+    the closest, i.e. the largest.
 
-    locations = face_recognition.face_locations(image_array)
+    All library calls hold _DLIB_LOCK (see its comment)."""
 
-    if not locations:
-        # A selfie taken at arm's length in dim light: look once more, at
-        # a finer scale, before giving up. (A selfie is small, so it is cheap.)
-        locations = face_recognition.face_locations(image_array, number_of_times_to_upsample=2)
+    with _DLIB_LOCK:
+        locations = face_recognition.face_locations(image_array)
+
+        if not locations:
+            # A selfie taken at arm's length in dim light: look once more, at
+            # a finer scale, before giving up. (A selfie is small, so it is cheap.)
+            locations = face_recognition.face_locations(image_array, number_of_times_to_upsample=2)
 
     if not locations:
         raise QRCodeError(
@@ -319,9 +330,10 @@ def _largest_face_encoding(face_recognition, image_array):
         key=lambda box: (box[2] - box[0]) * (box[1] - box[3]),  # (top, right, bottom, left)
     )
 
-    encodings = face_recognition.face_encodings(
-        image_array, [largest], num_jitters=SELFIE_ENCODING_JITTERS
-    )
+    with _DLIB_LOCK:
+        encodings = face_recognition.face_encodings(
+            image_array, [largest], num_jitters=SELFIE_ENCODING_JITTERS
+        )
 
     if not encodings:
         raise QRCodeError(

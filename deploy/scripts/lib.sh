@@ -6,11 +6,14 @@
 #   LAVERNA_ENV_FILE   default $LAVERNA_ROOT/shared/laverna.env
 #   LAVERNA_SYSTEMCTL  default "sudo -n /usr/bin/systemctl"
 #   LAVERNA_SMOKE      command that returns 0 when the new release is healthy
+#   LAVERNA_SOCKETS    gunicorn sockets the smoke test asks (web pool and selfie pool)
+#   LAVERNA_SMOKE_TRIES  how many times each socket is tried, 2 s apart (default 30)
 
 LAVERNA_ROOT="${LAVERNA_ROOT:-/srv/laverna}"
 LAVERNA_ENV_FILE="${LAVERNA_ENV_FILE:-$LAVERNA_ROOT/shared/laverna.env}"
 LAVERNA_SYSTEMCTL="${LAVERNA_SYSTEMCTL:-sudo -n /usr/bin/systemctl}"
-LAVERNA_UNITS="${LAVERNA_UNITS:-laverna-web laverna-worker laverna-beat}"
+LAVERNA_UNITS="${LAVERNA_UNITS:-laverna-web laverna-selfie laverna-worker laverna-beat}"
+LAVERNA_SOCKETS="${LAVERNA_SOCKETS:-/run/laverna/gunicorn.sock /run/laverna-selfie/gunicorn.sock}"
 LAVERNA_KEEP_RELEASES="${LAVERNA_KEEP_RELEASES:-5}"
 
 log() { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
@@ -46,16 +49,11 @@ restart_units() {
   done
 }
 
-# Asks the app (through its socket, as nginx would) whether it is ready.
-smoke_test() {
-  if [ -n "${LAVERNA_SMOKE:-}" ]; then
-    eval "$LAVERNA_SMOKE"
-    return $?
-  fi
-  local host="${LAVERNA_HOST:-}"
-  [ -n "$host" ] || die "LAVERNA_HOST is not set in the env file"
-  for _ in $(seq 1 30); do
-    if curl -fsS --max-time 5 --unix-socket /run/laverna/gunicorn.sock \
+# Asks one gunicorn pool (through its socket, as nginx would) whether it is ready.
+socket_ready() {
+  local socket="$1" host="$2"
+  for _ in $(seq 1 "${LAVERNA_SMOKE_TRIES:-30}"); do
+    if curl -fsS --max-time 5 --unix-socket "$socket" \
         -H "Host: $host" -H "X-Forwarded-Proto: https" \
         "http://localhost/api/health/ready/" >/dev/null 2>&1; then
       return 0
@@ -63,4 +61,23 @@ smoke_test() {
     sleep 2
   done
   return 1
+}
+
+# Every pool (web and selfie) must answer; one that does not fails the deploy.
+smoke_test() {
+  if [ -n "${LAVERNA_SMOKE:-}" ]; then
+    eval "$LAVERNA_SMOKE"
+    return $?
+  fi
+  local host="${LAVERNA_HOST:-}" socket
+  [ -n "$host" ] || die "LAVERNA_HOST is not set in the env file"
+  for socket in $LAVERNA_SOCKETS; do
+    if socket_ready "$socket" "$host"; then
+      log "healthy: $socket"
+    else
+      log "not healthy: $socket"
+      return 1
+    fi
+  done
+  return 0
 }

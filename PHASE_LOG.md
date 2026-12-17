@@ -184,6 +184,31 @@ Recommended: separate selfie gunicorn pool plus a lock, a selfie concurrency cap
 
 Not verified: real faces (no fixtures supplied), nginx, R2, VPS numbers (laptop only). The staging re-run commands are in the report, section 9.
 
+## Selfie hardening (branch `fix/selfie-hardening`, from `phase-5-production`)
+**Status:** complete (2026-12-17); not pushed. Fixes load-test findings B1, B8 and R1–R3 (docs/18, on branch `chore/load-test`, not merged here).
+
+Done:
+- **B1:** a process-wide `threading.Lock` (`qr_codes/services.py`, `_DLIB_LOCK`) around every `face_recognition` call in selfie search (`face_locations`, the upsampled retry, `face_encodings`). Decoding and matching stay outside the lock.
+- **B8:** `get_face_scan_summary()["available"]` uses `face_library_installed()`, which runs `find_spec` for `face_recognition`, `face_recognition_models` and `dlib` without importing them. `video_scan_available()` (upload path, summary) uses `find_spec("cv2")`. Real imports stay in the scan, the selfie and the `scan_faces` command.
+- **R1–R3 deploy kit:**
+  - `deploy/systemd/laverna-selfie.service`: 2 workers, 1 thread, `--timeout 60 --max-requests 500`, `MemoryMax=1536M`, socket `/run/laverna-selfie/gunicorn.sock` (its own RuntimeDirectory), same user/group/umask and same env file as laverna-web.
+  - nginx sends only `POST /api/qr/<token>/selfie/` to it, with `limit_conn` 5 on a constant key and a JSON 503 plus `Retry-After: 30` above that. Proxy headers were split into the snippet `laverna-proxy-headers.conf`.
+  - `deploy.sh`/`rollback.sh` restart four units and smoke-test both sockets; sudoers updated.
+  - Docs: docs/14 (install order, selfie-pool section, RAM budget, troubleshooting) and docs/17 (sizing, staging selfie re-run, memory watch with 8 MB photos).
+
+Checks:
+- Backend 941 OK on SQLite (7 skipped) and 941 OK on Postgres 16 (throwaway container on 55432, 0 skipped). Before: 930; +3 lock tests, +8 status/upload no-import tests.
+- Frontend unchanged: tsc clean, lint 0 errors with the same 2 warnings, build OK.
+- Deploy kit: shellcheck clean (container) and `selftest.sh` 29/29 (was 20). `nginx -t` OK with a dummy certificate. In an nginx container with fake 2-second backends: 8 concurrent POSTs gave 5 × 200 from the selfie pool and 3 × JSON 503 with `Retry-After` and the security headers; GET on the same path and other `/api` paths went to the main pool; a forged `X-Forwarded-For` was overwritten. `systemd-analyze verify` complains only about the missing `/srv` path; `visudo -cf` OK.
+
+Not verified:
+- Real dlib under real concurrency: the lock test uses a fake library.
+- nginx `limit_conn` and the two pools on the VPS with real gunicorn.
+- The selfie cap of 5 (a laptop estimate) and `MemoryMax` with real 8 MB camera photos.
+- The background scan thread (only when Celery is not used) can still run dlib beside a selfie in one web process; the lock covers the selfie path only.
+- The scan page shows its own fixed 503 text, not nginx's JSON message.
+- When merged with `chore/load-test`, both branches add a section here (expect a trivial conflict).
+
 ## Decisions and notes
 
 Decided 2026-12-16:

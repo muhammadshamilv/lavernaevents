@@ -9,16 +9,29 @@ secret or a real host name (`app.example.com` stands for your domain).
 > nginx file (`nginx -t` in a container with a dummy certificate), the sudoers
 > file, the systemd unit syntax, the backup/restore code (real PostgreSQL 16,
 > real `gpg`) and the seed command are tested. **Nothing has been run on a real
-> Hostinger VPS, with real certbot, ufw, systemd, R2 or Razorpay.** Treat the
+> Hostinger VPS, with real certbot, ufw, systemd, R2 or Razorpay.** The selfie
+> routing and its 5-in-flight cap were checked in an nginx container with fake
+> backends (5 × 200, 3 × JSON 503), not with real gunicorn or on the VPS. Treat the
 > first install as a rehearsal and read each command before running it.
 
 ## 0. Sizing
 
-* **At least 4 GB RAM; 8 GB recommended.** The face worker loads dlib and numpy
-  (a scan of a large photo or a video uses several hundred MB), and Postgres,
-  Redis, three gunicorn workers and nginx run beside it. On 2 GB the worker or
-  the database will be killed by the kernel under load.
-* 2 vCPU or more, 40 GB disk or more (the database and logs only; photos are on R2).
+* **8 GB RAM and 4 vCPU recommended; 4 GB is a fallback only.** Budget from the
+  load test (docs/18 section 6, on branch `chore/load-test`; laptop numbers, recheck
+  on staging):
+
+  | Part | Budget | Basis |
+  |---|---:|---|
+  | `laverna-web`: 3 workers × 320 MB + master | 1.0 GB | photo-upload peak 319 MB per worker; the face library is no longer loaded here (B8 fixed) |
+  | `laverna-selfie`: 2 workers × 500 MB + master | 1.0 GB (unit cap `MemoryMax=1536M`) | measured 446–454 MB per single-thread worker |
+  | `laverna-worker` (Celery, concurrency 2) | 2.0 GB cap | measured peak 0.5–0.6 GB |
+  | Postgres + Redis + nginx + OS | 1.4 GB | assumed |
+  | **Total** | **5.4 GB with the caps, 6.2 GB with 15 % headroom** | about 4.0 GB at measured peaks |
+
+  **4 GB fallback:** one selfie worker (`--workers 1`, `MemoryMax=768M`, nginx
+  `limit_conn laverna_selfie 2`), Celery `--concurrency 1`; no headroom for an upload burst.
+  CPU, not memory, limits selfie search: see section 6, "Selfie pool".
+* 40 GB disk or more (the database and logs only; photos are on R2).
 * Ubuntu 24.04 LTS. Add 2 GB swap as a safety net, not as capacity.
 
 ## 1. Before you touch the server
@@ -104,9 +117,35 @@ sudo cp deploy/systemd/* /etc/systemd/system/
 sudo install -m 440 deploy/sudoers.d/laverna /etc/sudoers.d/laverna && sudo visudo -cf /etc/sudoers.d/laverna
 sudo cp deploy/logrotate/laverna /etc/logrotate.d/laverna
 sudo cp deploy/nginx/proxy.conf /etc/nginx/snippets/laverna-proxy.conf
+sudo cp deploy/nginx/proxy-headers.conf /etc/nginx/snippets/laverna-proxy-headers.conf
 sudo cp deploy/nginx/security-headers.conf /etc/nginx/snippets/laverna-security-headers.conf
 sudo cp deploy/nginx/laverna.conf /etc/nginx/sites-available/laverna.conf   # edit the host name and admin path first
 ```
+
+**Install `laverna-selfie.service` and the new sudoers file BEFORE the first `deploy.sh`
+that restarts four units** (every deploy from this kit version on). `deploy.sh` restarts
+`laverna-web laverna-selfie laverna-worker laverna-beat` through `sudo -n`; without the
+unit or the sudoers line the restart fails and the deploy rolls back. On a server that
+already runs an older kit: copy the unit and the sudoers file (commands above), then
+`sudo systemctl daemon-reload && sudo systemctl enable --now laverna-selfie`, copy the two
+nginx snippets and `laverna.conf`, `sudo nginx -t && sudo systemctl reload nginx`, and only
+then deploy.
+
+### Selfie pool
+
+Guest selfie search (`POST /api/qr/<token>/selfie/`) runs in its own gunicorn service,
+`laverna-selfie` (2 workers, 1 thread each, `--timeout 60 --max-requests 500`, socket
+`/run/laverna-selfie/gunicorn.sock`). dlib is CPU-heavy and not safe to run in two threads
+at once (load test B1: worker crashes with `--threads 2`). The app also holds a lock around
+every dlib call, so a selfie that reaches the main pool (e.g. on a host without nginx)
+cannot crash it either. It reads the **same** `laverna.env`: there is no second secrets file.
+
+nginx sends only the POST to this pool and allows **5 selfie searches in flight for the
+whole site** (`limit_conn` on a constant key, not per IP). The 6th gets an immediate 503
+with a JSON body and `Retry-After: 30`; the scan page says "temporarily unavailable, try
+again". The cap is an estimate: `cap = floor(6.7 s × selfies/s at saturation)`; re-derive it
+from the staging run (docs/18 section 9) and change the number in `laverna.conf`. One extra
+worker costs about 0.5 GB and a CPU core.
 
 The environment file: copy `deploy/env/laverna.env.example` to
 `/srv/laverna/shared/laverna.env`, fill it in **on the server**, then
@@ -138,7 +177,7 @@ sudo -u laverna cp /tmp/laverna-*.tar.gz /srv/laverna/ && cd /srv/laverna
 # first run only: put ADMIN_MOBILE / ADMIN_EMAIL / ADMIN_PASSWORD in laverna.env
 sudo -u laverna /srv/laverna/bin/deploy.sh /srv/laverna/laverna-<id>.tar.gz --first
 # then DELETE the three ADMIN_* lines from laverna.env
-sudo systemctl enable --now laverna-web laverna-worker laverna-beat
+sudo systemctl enable --now laverna-web laverna-selfie laverna-worker laverna-beat
 sudo ln -s /etc/nginx/sites-available/laverna.conf /etc/nginx/sites-enabled/ && sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d app.example.com --redirect -m you@example.com --agree-tos
 sudo systemctl status certbot.timer          # renewal is automatic
@@ -154,7 +193,7 @@ Check it:
 ```bash
 curl -s https://app.example.com/api/health/            # {"status": "ok"}
 curl -s https://app.example.com/api/health/ready/      # database, cache, broker: ok
-systemctl is-active laverna-web laverna-worker laverna-beat
+systemctl is-active laverna-web laverna-selfie laverna-worker laverna-beat
 sudo -u laverna /srv/laverna/bin/manage.sh check --deploy
 ```
 
@@ -305,7 +344,7 @@ in this repository or in the automated tests uses live keys.
 | Deploy | build on laptop -> `scp` -> `sudo -u laverna /srv/laverna/bin/deploy.sh <tar.gz>` |
 | Roll back code | `sudo -u laverna /srv/laverna/bin/rollback.sh [release-id]` |
 | Django command | `sudo -u laverna /srv/laverna/bin/manage.sh <command>` |
-| Logs | `journalctl -u laverna-web -u laverna-worker -u laverna-beat -f` |
+| Logs | `journalctl -u laverna-web -u laverna-selfie -u laverna-worker -u laverna-beat -f` |
 | Backup now | `sudo -u laverna /srv/laverna/bin/manage.sh backup_database` |
 | Orphan-file report / delete | `manage.sh sweep_orphan_files` / `... --apply` |
 | Anonymise a user | `manage.sh anonymize_user <id>` (dry run) / `--apply` |
@@ -314,8 +353,8 @@ in this repository or in the automated tests uses live keys.
 
 `deploy.sh` unpacks into `releases/<id>`, builds its own virtualenv, runs `check`, takes
 a backup, runs `migrate`, collects static files, switches `current` atomically, restarts
-the three services and calls `/api/health/ready/` through the gunicorn socket. If the
-release does not become healthy it switches back to the previous release by itself and
+the four services and calls `/api/health/ready/` through **both** gunicorn sockets (web
+and selfie). If either pool does not become healthy it switches back to the previous release by itself and
 exits with an error. The last 5 releases are kept.
 
 **Rollback is code-only.** The project rule is that migrations are additive (no drops or
@@ -334,4 +373,10 @@ hand first.
 * **Reminders, face scans or schedules do nothing**: `systemctl status laverna-worker laverna-beat`,
   `redis-cli -a ... ping`, and `/api/health/ready/` (broker check).
 * **Worker keeps being killed**: not enough RAM (section 0); lower `--concurrency` to 1.
+* **Guests see "Photo search is temporarily unavailable"**: either nginx's selfie cap (a
+  503 with `"errors": {"selfie": ["busy"]}` and `Retry-After`, logged as 503 in the nginx
+  access log on `/api/qr/.../selfie/`) or the face library is missing (a 503 from the app).
+  Many cap 503s during an event: the pool is saturated; see section 6, "Selfie pool".
+  `systemctl status laverna-selfie` shows its memory against `MemoryMax`;
+  `journalctl -u laverna-selfie` shows worker restarts (`SIGKILL` = the memory cap).
 * **Disk filling**: `journalctl --disk-usage`, `du -sh /var/lib/postgresql /var/log/nginx`.

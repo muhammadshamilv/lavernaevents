@@ -4,7 +4,9 @@
 #   /srv/laverna/bin/deploy.sh /path/laverna-<id>.tar.gz [--first] [--skip-face]
 #
 # Order: unpack -> venv + dependencies -> check -> backup -> migrate -> collectstatic
-#        -> switch `current` -> restart -> smoke test -> (on failure) roll back.
+#        -> switch `current` -> restart (web, selfie, worker, beat)
+#        -> smoke test (web AND selfie socket) -> (on failure) roll back.
+# laverna-selfie.service and its sudoers line must be installed first (docs/14 §6).
 # Migrations are additive-only in this project, so the previous code keeps
 # working on the new schema; that is what makes rollback safe. See the guide.
 set -euo pipefail
