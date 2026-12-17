@@ -150,6 +150,17 @@ async function refreshSession(): Promise<RefreshResult> {
   return result;
 }
 
+/** A 401 whose token refresh could not be tried (network, 429, 5xx). */
+type UnconfirmedError = AxiosError & { sessionUnconfirmed?: boolean };
+
+/** True only when the server really said there is no session: a 401/403
+ * that was not caused by a failed refresh attempt. */
+export function isSessionGone(error: unknown): boolean {
+  const failure = error as UnconfirmedError | null;
+  const status = failure?.response?.status;
+  return (status === 401 || status === 403) && !failure?.sessionUnconfirmed;
+}
+
 let sessionExpiredHandler: (() => void) | null = null;
 
 export function setSessionExpiredHandler(handler: () => void) {
@@ -159,6 +170,16 @@ export function setSessionExpiredHandler(handler: () => void) {
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
+    // File downloads ask for a Blob, so the server's JSON error arrives as
+    // one too: read it, so pages can show the server's message.
+    if (error.response?.data instanceof Blob) {
+      try {
+        error.response.data = JSON.parse(await error.response.data.text());
+      } catch {
+        /* not JSON - keep the fallback message */
+      }
+    }
+
     const originalRequest = error.config as RetriableRequestConfig | undefined;
 
     if (
@@ -177,6 +198,8 @@ apiClient.interceptors.response.use(
 
       if (refreshed === "expired") {
         sessionExpiredHandler?.();
+      } else {
+        (error as UnconfirmedError).sessionUnconfirmed = true;
       }
     }
 

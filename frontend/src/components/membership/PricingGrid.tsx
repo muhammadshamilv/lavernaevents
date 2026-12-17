@@ -10,7 +10,6 @@ import {
   Images,
   LayoutTemplate,
   Mail,
-  PhoneCall,
   Tag,
   Users,
   X,
@@ -124,12 +123,11 @@ function PlanCardBody({
         <QuotaRow icon={<LayoutTemplate className="h-4 w-4" />}>
           {includedLabel(plan.template_limit, "invitation template")}
         </QuotaRow>
-        <QuotaRow icon={<PhoneCall className="h-4 w-4" />}>{includedLabel(plan.voice_call_limit, "voice call")}</QuotaRow>
       </div>
 
       <div className="mt-5 space-y-2 border-t border-slate-100 pt-5 sm:mt-6 sm:pt-6">
         <FeatureRow enabled={plan.gallery_enabled} label="Photo gallery" />
-        <FeatureRow enabled={plan.qr_code_enabled} label="QR guest passes and face search" />
+        <FeatureRow enabled={plan.qr_code_enabled} label="Event QR code and face search" />
         <FeatureRow enabled={plan.photographer_access_enabled} label="Photographer access" />
       </div>
 
@@ -364,7 +362,7 @@ export default function PricingGrid({ hideHeader = false }: { hideHeader?: boole
         <div className="mx-auto mt-8 flex w-fit items-center justify-center gap-2 rounded-full bg-white px-4 py-2 text-sm text-slate-500 shadow-sm ring-1 ring-slate-100 sm:mt-12">
           <Camera className="h-4 w-4" />
           <Images className="h-4 w-4" />
-          All plans include secure event photo storage.
+          Each plan lists its photo storage.
         </div>
       </div>
 

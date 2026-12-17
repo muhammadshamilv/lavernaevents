@@ -1,3 +1,6 @@
+// Same value as the backend's DEFAULT_COUNTRY_CODE.
+const COUNTRY_CODE = (import.meta.env.VITE_DEFAULT_COUNTRY_CODE ?? "").trim() || "91";
+
 /**
  * Turns whatever a person typed (or a phone's contact list returned) into the
  * form the server stores for a guest. Mirrors backend/guests/phone.py:
@@ -11,14 +14,16 @@ export function normalizeGuestMobile(raw: string): string {
   
     if (!digits) return "";
   
-    const stripIndiaCode = (value: string) =>
-      value.length === 12 && value.startsWith("91") ? value.slice(2) : value;
+    const stripCountryCode = (value: string) =>
+      value.length === COUNTRY_CODE.length + 10 && value.startsWith(COUNTRY_CODE)
+        ? value.slice(COUNTRY_CODE.length)
+        : value;
   
-    if (text.startsWith("+")) return stripIndiaCode(digits);
+    if (text.startsWith("+")) return stripCountryCode(digits);
   
-    if (digits.startsWith("00")) return stripIndiaCode(digits.slice(2));
+    if (digits.startsWith("00")) return stripCountryCode(digits.slice(2));
   
-    return stripIndiaCode(digits.replace(/^0+/, ""));
+    return stripCountryCode(digits.replace(/^0+/, ""));
   }
   
   export function isValidGuestMobile(value: string): boolean {

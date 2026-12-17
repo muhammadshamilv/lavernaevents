@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   getEventDashboardStats,
   getOrganizerInvitationOverview,
-  getOrganizerOverview,
 } from "@/api/dashboard.api";
 
 export const dashboardKeys = {
@@ -10,14 +9,6 @@ export const dashboardKeys = {
   event: (eventId: number) => ["dashboard", "event", eventId] as const,
   invitationOverview: ["dashboard", "invitation-overview"] as const,
 };
-
-export function useOrganizerOverview() {
-  return useQuery({
-    queryKey: dashboardKeys.overview,
-    queryFn: getOrganizerOverview,
-    staleTime: 60 * 1000,
-  });
-}
 
 export function useEventDashboardStats(eventId: number | undefined) {
   return useQuery({

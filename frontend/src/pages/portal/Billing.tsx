@@ -6,7 +6,6 @@ import {
   CreditCard,
   Mail,
   MessageSquare,
-  Phone,
   Receipt,
 } from "lucide-react";
 import { CHECKOUT_LOAD_ERROR, startRazorpayCheckout } from "@/lib/razorpay";
@@ -213,17 +212,15 @@ function TopupPackCard({ pack }: { pack: TopupPack }) {
     });
   };
 
-  const Icon = pack.kind === "VOICE_CALLS" ? Phone : MessageSquare;
-
   return (
     <Card className="card-hover-lift flex flex-col p-5">
       <div className="flex items-center gap-3">
-        <IconChip icon={Icon} accent={pack.kind === "VOICE_CALLS" ? "navy" : "pink"} />
-        <SectionLabel>{pack.kind === "VOICE_CALLS" ? "Voice Calls" : "Invitations"}</SectionLabel>
+        <IconChip icon={MessageSquare} accent="pink" />
+        <SectionLabel>Invitations</SectionLabel>
       </div>
       <h3 className="mt-3 font-bold text-[var(--brand-navy)]">{pack.name}</h3>
       <p className="mt-1 w-fit rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-700">
-        +{pack.quantity.toLocaleString()} {pack.kind === "VOICE_CALLS" ? "calls" : "invitations"}
+        +{pack.quantity.toLocaleString()} invitations
       </p>
       <p className="mt-3 text-3xl font-bold tracking-tight text-[var(--brand-navy)]">{formatPrice(pack.price)}</p>
 
@@ -286,7 +283,9 @@ function HistoryRow({ item }: { item: PaymentHistoryItem }) {
 
 export default function Billing() {
   const { data: usage, isLoading: usageLoading, isError: usageError } = useMyUsage();
-  const { data: packs, isLoading: packsLoading, isError: packsError } = useTopupPacks();
+  const { data: allPacks, isLoading: packsLoading, isError: packsError } = useTopupPacks();
+  // Voice calls are switched off, so their packs are not offered.
+  const packs = allPacks?.filter((pack) => pack.kind !== "VOICE_CALLS");
   const { data: history, isLoading: historyLoading } = usePaymentHistory();
 
   return (
@@ -312,7 +311,7 @@ export default function Billing() {
           <Skeleton className="h-28 w-full rounded-3xl" />
         </div>
       ) : usage?.has_active_plan ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4">
           <UsageBar
             label="Invitations"
             used={usage.invitations_used}
@@ -321,21 +320,13 @@ export default function Billing() {
             remaining={usage.invitations_remaining}
             icon={Mail}
           />
-          <UsageBar
-            label="Voice Calls"
-            used={usage.voice_calls_used}
-            topup={usage.voice_calls_topup}
-            total={usage.voice_call_limit}
-            remaining={usage.voice_calls_remaining}
-            icon={Phone}
-          />
         </div>
       ) : null}
 
       <div className="mt-10">
         <h2 className="text-lg font-bold text-[var(--brand-navy)]">Buy a topup pack</h2>
         <p className="mt-1 text-sm text-slate-500">
-          Topup packs add extra invitations or voice calls on top of your plan. They don't
+          Topup packs add extra invitations on top of your plan. They don't
           expire with the month and carry over if you change plan.
         </p>
 

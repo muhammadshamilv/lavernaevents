@@ -32,6 +32,8 @@ import { resolveMediaUrl } from "@/lib/media";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import { MAX_DECLINE_REASON_LENGTH, type GuestResponseStatus } from "@/types/response.types";
+import { TOKEN_SHAPE } from "@/lib/linkToken";
+import { useNoIndex } from "@/hooks/useNoIndex";
 
 // ---------------------------------------------------------------------
 // Event-type themes - colours, heading font and background animation
@@ -434,7 +436,6 @@ function SectionTitle({ children, theme }: { children: ReactNode; theme: Theme }
 }
 
 /** The shape of an invitation token (URL-safe letters, digits, "-" and "_"). */
-const TOKEN_SHAPE = /^[A-Za-z0-9_-]{8,128}$/;
 
 /** Only plain http(s) links are allowed into an href (blocks javascript: links). */
 function safeHttpUrl(value: string | null | undefined): string {
@@ -479,14 +480,15 @@ function splitDate(dateStr: string) {
 
 export default function RespondToInvitation() {
   useInvitationFonts();
+  useNoIndex();
 
   const { token: pathToken } = useParams<{ token: string }>();
   const [searchParams] = useSearchParams();
 
-  // The link is either /respond/<token> or /respond?t=<token> (SMS). A token
-  // taken from the query string must look like one of ours before it is used.
-  const queryToken = searchParams.get("t") ?? "";
-  const token = pathToken || (TOKEN_SHAPE.test(queryToken) ? queryToken : undefined);
+  // The link is either /respond/<token> or /respond?t=<token> (SMS). Either
+  // way the token must look like one of ours before it is used.
+  const linkToken = pathToken || (searchParams.get("t") ?? "");
+  const token = TOKEN_SHAPE.test(linkToken) ? linkToken : undefined;
 
   const { data: invitation, isLoading, isError, error } = useInvitationByToken(token);
   const submitMutation = useSubmitGuestResponse(token);

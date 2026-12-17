@@ -40,6 +40,7 @@ from .services import (
     deselect_active_template,
     fill_active_template,
     get_active_filled_template,
+    list_active_filled_templates,
     preview_template,
     upload_custom_template,
     upsert_reminder_schedule,
@@ -380,19 +381,51 @@ class EventStandardFieldDefaultsView(APIView):
         )
 
 
-class ActiveFilledTemplateView(APIView):
-    """GET the organizer's currently active filled template (or null),
-    POST to select+fill+confirm a new one (replacing any existing one),
-    DELETE to deselect (reset to background-only state).
+def event_param(request):
+    """The optional ?event=<id> query parameter: (event_id or None, error
+    Response or None). Another organizer's id simply finds nothing, since
+    every lookup is also filtered by organizer."""
 
-    Phase 20. This is the single endpoint backing the Templates page's
-    entire select -> pick event -> fill -> confirm -> deselect cycle.
+    raw = request.query_params.get("event")
+
+    if raw in (None, ""):
+        return None, None
+
+    try:
+        event_id = int(raw)
+        if event_id <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, Response(
+            {
+                "success": False,
+                "message": "Invalid event.",
+                "errors": {"event": ["Must be a positive whole number."]},
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return event_id, None
+
+
+class ActiveFilledTemplateView(APIView):
+    """GET the organizer's active filled template for ?event=<id> (or null),
+    POST to select+fill+confirm one for an event (replacing only that
+    event's), DELETE ?event=<id> to deselect it.
+
+    Phase 4: one active template per event. Without ?event=, GET and
+    DELETE act on the most recently confirmed one, as before.
     """
 
     permission_classes = [IsAuthenticated, IsOrganizer]
 
     def get(self, request):
-        active = get_active_filled_template(request.user)
+        event_id, error = event_param(request)
+
+        if error is not None:
+            return error
+
+        active = get_active_filled_template(request.user, event_id)
 
         data = ActiveFilledTemplateSerializer(active).data if active is not None else None
 
@@ -454,13 +487,37 @@ class ActiveFilledTemplateView(APIView):
         )
 
     def delete(self, request):
-        deselect_active_template(request.user)
+        event_id, error = event_param(request)
+
+        if error is not None:
+            return error
+
+        deselect_active_template(request.user, event_id)
 
         return Response(
             {
                 "success": True,
                 "message": "Active template deselected.",
                 "data": None,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ActiveFilledTemplateListView(APIView):
+    """GET every event's active filled template for this organizer,
+    newest first (the Templates page shows which events are ready)."""
+
+    permission_classes = [IsAuthenticated, IsOrganizer]
+
+    def get(self, request):
+        rows = list_active_filled_templates(request.user)
+
+        return Response(
+            {
+                "success": True,
+                "message": "Active templates retrieved successfully.",
+                "data": ActiveFilledTemplateSerializer(rows, many=True).data,
             },
             status=status.HTTP_200_OK,
         )

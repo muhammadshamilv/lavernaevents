@@ -16,7 +16,6 @@ import {
   getAdminMembershipPlans,
   getAdminReports,
   getAdminTopupPacks,
-  getAdminUserById,
   getAdminUsers,
   suspendAdminUser,
   topupAdminChannelPool,
@@ -81,14 +80,6 @@ export function useAdminUsers(params: AdminUsersQueryParams = {}) {
     queryKey: adminKeys.userList(params),
     queryFn: () => getAdminUsers(params),
     placeholderData: keepPreviousData,
-  });
-}
-
-export function useAdminUser(userId: number | undefined) {
-  return useQuery({
-    queryKey: adminKeys.userDetail(userId ?? 0),
-    queryFn: () => getAdminUserById(userId as number),
-    enabled: !!userId,
   });
 }
 

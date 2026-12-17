@@ -27,7 +27,7 @@ export function usePageMeta(title: string | null, description?: string) {
   useEffect(() => {
     const fullTitle = title ? `${title} | ${siteConfig.name}` : siteConfig.defaultTitle;
     const fullDescription = description ?? siteConfig.defaultDescription;
-    const url = `${window.location.origin}${window.location.pathname}`;
+    const url = `${siteConfig.origin}${window.location.pathname}`;
 
     document.title = fullTitle;
     setMeta('meta[name="description"]', "name", "description", fullDescription);

@@ -16,6 +16,9 @@ const env = import.meta.env;
 
 export const siteConfig = {
   name: "LavernaEvents",
+  // Public address of the site, used for canonical links and share previews.
+  // Same variable the build uses for robots.txt and sitemap.xml.
+  origin: (clean(env.VITE_SITE_ORIGIN) ?? "https://lavernaevents.com").replace(/\/+$/, ""),
   tagline: "Celebrate. Connect. Cherish.",
   defaultTitle: "LavernaEvents - Digital invitations, RSVPs and event photo sharing",
   defaultDescription:
@@ -26,6 +29,21 @@ export const siteConfig = {
     // Digits only, with country code, e.g. 919876543210
     whatsapp: clean(env.VITE_CONTACT_WHATSAPP)?.replace(/\D/g, "") ?? null,
     location: clean(env.VITE_CONTACT_LOCATION) ?? "Kochi, Kerala, India",
+  },
+  // Who runs the service and who handles privacy complaints. NOT invented:
+  // every value comes from an env variable, and the pages that use them stay
+  // hidden until it is set (Cloudflare Pages -> Environment variables).
+  legal: {
+    entityName: clean(env.VITE_LEGAL_NAME),
+    address: clean(env.VITE_LEGAL_ADDRESS),
+    grievanceName: clean(env.VITE_GRIEVANCE_NAME),
+    grievanceEmail: clean(env.VITE_GRIEVANCE_EMAIL),
+    // Must equal the backend's FACE_DATA_RETENTION_DAYS (default 90).
+    faceDataRetentionDays: Number.parseInt(clean(env.VITE_FACE_DATA_RETENTION_DAYS) ?? "", 10) > 0
+      ? Number.parseInt(clean(env.VITE_FACE_DATA_RETENTION_DAYS) as string, 10)
+      : 90,
+    // Shown as "Last updated" on Terms, Privacy and Refunds.
+    updated: "17 December 2026",
   },
   social: {
     instagram: clean(env.VITE_SOCIAL_INSTAGRAM),

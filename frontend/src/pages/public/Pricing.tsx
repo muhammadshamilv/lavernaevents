@@ -10,7 +10,6 @@ import SectionHeading from "@/components/public/SectionHeading";
 import PricingGrid from "@/components/membership/PricingGrid";
 
 const ALL_PLANS_INCLUDE = [
-  "Secure event photo storage",
   "Personal invitation links for every guest",
   "Live RSVP tracking",
   "Works on any phone, with nothing to install",

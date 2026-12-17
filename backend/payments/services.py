@@ -472,17 +472,12 @@ def create_topup_checkout_session(user, pack_id: int):
         )
 
     if pack.kind == TopupPack.Kind.VOICE_CALLS:
-        if plan.voice_call_limit is None:
-            raise PaymentError(
-                "Your plan already includes unlimited voice calls.",
-                code="topup_not_needed",
-            )
-
-        if plan.voice_call_limit == 0:
-            raise PaymentError(
-                "Voice calls are not part of your plan. Upgrade your plan first.",
-                code="voice_not_available",
-            )
+        # Voice calls are switched off (Phase 3), so voice credit cannot be
+        # used: never take money for it. Pack and plan data are kept.
+        raise PaymentError(
+            "Voice call packs are not available, because voice call invitations are switched off.",
+            code="voice_unavailable",
+        )
 
     _credentials()
 

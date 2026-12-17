@@ -50,7 +50,60 @@ Noticed during Phase 3, not fixed:
 - Reminder schedule endpoints and template upload/fill still have no API tests (W2 list); `EventInvitationListView` N+1 (F18), PDF Malayalam font (F19), F20/F21 untouched.
 
 ## Phase 4: Frontend, content and legal
-**Status:** not started
+**Status:** 4A (backend) code complete on `phase-4-content-legal` (2026-12-17), branched from `phase-3-messaging` (stacked: Phases 1–3 merge/deploy first or together); 4B (frontend) and 4C (content/legal/SEO) code complete (2026-12-17). Not pushed, merged or deployed.
+
+Decided 2026-12-17: voice top-ups blocked and voice rows hidden; face-data retention 90 days (`FACE_DATA_RETENTION_DAYS`); consent wording for the selfie page approved (after the in-memory fix below); "Courts at Kochi" stays, flagged for a lawyer; GST sentence kept only if nothing adds tax at checkout.
+
+Done (4A backend):
+- **F5-B**: one active template per event. `ActiveFilledTemplate.organizer` OneToOne → ForeignKey (`related_name="active_templates"`; the old reverse accessor was unused) + `UniqueConstraint(organizer, event)`. `GET/DELETE /invitation-templates/active/` and `active/preview/` take `?event=<id>` (without it: the most recent row, as before); new `GET /invitation-templates/active/list/`. Sends, bulk and reminders pick the event's row; `active_template_wrong_event` is no longer raised.
+- **QR / face search**: organizer GET and switch-OFF work without a plan (`plan_includes_qr` in GET); switch-on and PNG/PDF still need it. Public scan, selfie and download answer 404 when the event is CANCELLED or the plan lacks `qr_code_enabled`. Selfie needs `consent=true` (400, `errors.consent`), answers 410 (`errors.event`) after the retention window, 413 above `MAX_SELFIE_REQUEST_BYTES`; scan landing returns `face_search_open`. Library loaded through `gallery.face_scan._load_library` (SystemExit → 503).
+- **Selfies never touch disk**: found that Django spooled uploads over 5 MB (`FILE_UPLOAD_MAX_MEMORY_SIZE`) to a temp file; the selfie endpoint now uses a memory-only upload handler (`qr_codes/uploads.py`). No storage, DB or log write ever held the selfie.
+- **Retention**: `manage.py purge_face_data [--days N] [--dry-run]` (batched, idempotent, photos kept); closed events are not rescanned; face-scan summary has `retention_closed`; organizer "scan again" answers 410. Events without a date are never closed (`event_date` is required today anyway).
+- Small fixes: CSV `csv.Error` → 400 `invalid_csv` (F-08); plan resolved once per CSV/contact import (F-04); category choices scoped to the event, no foreign category name echoed (F-05); event description ≤ 5000 / address ≤ 1000 (F-13, serializer only); export adds `decline_reason` (escaped) and `responded_at`; per-IP review cap 3/hour (L4); organizer lock in the legacy `get_or_create_invitation` (L6, no callers); admin templates expose `channel` + `body_text` (voice refused); login returns `_user_payload` with `profile_image` (F7); voice top-up checkout refused (409 `voice_unavailable`) and voice packs left out of the organizer list.
+
+Migrations: `invitations.0009_active_template_per_event` (AlterField OneToOne→FK + AddConstraint; brief lock on `active_filled_templates`; reversible only while each organizer has ≤ 1 row).
+
+Checks: 575 backend tests OK (was 488), `check` clean, no migration drift.
+
+Env (backend): `FACE_DATA_RETENTION_DAYS` (default 90).
+
+Notes:
+- **The per-IP review cap and the global hourly cap live in the cache: they hold across workers only with Redis (`REDIS_URL`).** Without it each worker counts on its own.
+- Deploy backend and frontend **together** for 4A+4B: the new backend refuses selfies without `consent=true`, which the current frontend does not send.
+- After deploy: `python manage.py purge_face_data --dry-run`, then without `--dry-run`; Phase 5 schedules it (daily is enough).
+- Not handled: a voice top-up order opened before this deploy and paid afterwards is still credited (manual refund); no such orders are expected (test data only).
+- Not verified: the migration on Postgres; row locks (SQLite in tests); the memory-only handler under gunicorn (same Django code path, tested with the test client).
+
+Done (4B frontend):
+- Per-event invitation template on the Templates and Guests pages (event picker, `?event=`).
+- QR page without a QR plan offers only the off switch; face search shows the "closed" state.
+- Scan page: consent notice and checkbox, selfie re-encoded to JPEG (max 1600px, EXIF dropped), messages for 404/410/413/503 and closed search.
+- Logged-out hint only when the server says so; cleared end time is sent with a cover upload; 5000/1000 length caps with counters (server counts CRLF as one character).
+- Report, dashboard and usage refresh after sends and guest changes (`queries/invalidate.ts`).
+- Link tokens checked and encoded; failed downloads show the server message; load failures no longer look like empty/no access; dashboard lists upcoming events first; `VITE_DEFAULT_COUNTRY_CODE`.
+- Voice usage rows, limits and topup packs hidden; report and dashboard show a voice row only where old history exists.
+- Unused pages, hooks, API functions and image assets deleted.
+
+Checks after 4B: 576 backend tests OK, no migration drift; `tsc -b --noEmit` clean; lint 0 errors (2 warnings that were there before); `vite build` OK. There are no frontend tests, and the screens were not clicked through in a browser; selfie re-encoding is untested in real browsers.
+
+Env (frontend): `VITE_DEFAULT_COUNTRY_CODE` (optional, default 91; keep equal to `DEFAULT_COUNTRY_CODE`).
+
+Left over: the admin template form has no `channel` / `body_text` fields yet; voice wording remains on marketing/legal pages (4C) and admin screens.
+
+Done (4C content, legal, SEO):
+- Marketing is truthful: "QR guest passes" and check-in claims became "Event QR code" wording; voice claims removed from Home, Features, FAQ, Pricing, Terms, Refunds and the admin screens (plan form, top-up packs, channel pools); the "Our team" section is hidden (empty list, no placeholder people); "secure event photo storage" replaced by "each plan lists its photo storage".
+- Privacy now states: face data is deleted 90 days after the event (`VITE_FACE_DATA_RETENTION_DAYS`) and this applies to face data only, photos and videos stay until the organizer deletes them; the selfie is processed in memory and not stored; guest opt-out button; children's photos; processors for the target stack (Razorpay, Fast2SMS, Brevo, Cloudflare R2/CDN, Hostinger) with Supabase, Render and Cloudflare Pages in one `TEMPORARY_HOSTS` list in `Privacy.tsx` (delete it at launch).
+- "Who we are" (Terms, Privacy, Contact, Footer) and the Grievance Officer section stay hidden until `VITE_LEGAL_NAME`/`VITE_LEGAL_ADDRESS` and `VITE_GRIEVANCE_NAME`/`VITE_GRIEVANCE_EMAIL` are set. "Last updated" is `siteConfig.legal.updated` (17 December 2026), one place for all three pages.
+- Invitation fonts are self-hosted from `frontend/public/fonts` (the same TTFs the server uses; variable fonts cover all weights used) with the OFL licence files; no request to Google Fonts remains.
+- SEO: `VITE_SITE_ORIGIN` (default `https://lavernaevents.com`) drives canonical, og:url, og:image, robots.txt and sitemap.xml (generated at build by a Vite plugin in `vite.config.ts`; the hand-written files were removed); `/respond` and `/scan` get noindex (meta + `X-Robots-Tag`); JSON-LD kept.
+- Security headers: `frontend/public/_headers` and an nginx snippet in `docs/11_DEPLOYMENT_NOTES.md` section 5 (CSP Report-Only, `X-Frame-Options: DENY` enforced, HSTS, Referrer-Policy, Permissions-Policy `camera=(self)`).
+
+FLAGGED FOR THE LAWYER (marked `LAWYER:` in the code): the face-data clauses and consent wording; the children's photos clause (DPDP Act s.9); the 30-day grievance response in `Privacy.tsx`; "Courts at Kochi, Kerala" in `Terms.tsx`; the whole Privacy page.
+FLAGGED FOR THE CA (marked `CA:` in `Terms.tsx`): "The amount shown at checkout is the full amount you pay." Kept because the backend adds no tax on top of the plan price at checkout (searched `payments/`: no tax or GST code); confirm GST treatment and whether the invoice/receipt needs it.
+
+Values to supply (names only, frontend): `VITE_LEGAL_NAME`, `VITE_LEGAL_ADDRESS`, `VITE_GRIEVANCE_NAME`, `VITE_GRIEVANCE_EMAIL`, `VITE_SITE_ORIGIN`, `VITE_FACE_DATA_RETENTION_DAYS` (only if the backend value is not 90), `VITE_CONTACT_*`, `VITE_SOCIAL_*`; plus real team members in `teamData.ts` if you want that section.
+
+Not done / not verified: lazy-loading recharts and WebP logos (optional, skipped); the CSP has not been checked in a browser against a real payment (Report-Only); the Privacy list of processors describes the target stack, so it is ahead of today's test hosting until launch; font files are plain TTF (large; WOFF2 conversion needs a tool not installed here); voice wording is still in the organizer send screens (disabled option with a message, by the Phase 3 decision), the template upload dialog and `lib/channels.ts`.
 
 ## Phase 5: Production readiness (tests, workers, Redis, Sentry, backups, final audit, launch checklist)
 **Status:** not started

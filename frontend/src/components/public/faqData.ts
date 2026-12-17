@@ -40,7 +40,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         question: "How can I send invitations?",
         answer:
-          "Pick a template, add your guests, and send over WhatsApp, email or SMS. Plans that include voice calls can also phone your guests. How many invitations you can send depends on your plan, and you can add more with a topup pack.",
+          "Pick a template, add your guests, and send over WhatsApp, email or SMS. How many invitations you can send depends on your plan, and you can add more with a topup pack.",
       },
       {
         question: "Do my guests need an account to reply?",
@@ -56,12 +56,12 @@ export const FAQ_GROUPS: FaqGroup[] = [
   },
   {
     id: "photos",
-    title: "Photos and guest passes",
+    title: "Photos and the event QR code",
     items: [
       {
         question: "How do guests get their photos?",
         answer:
-          "Your event gets a QR code. Guests scan it to open the event gallery. On plans with face search they can also take a selfie and see only the photos they appear in.",
+          "Your event gets a QR code. On plans that include it, guests scan the code, take a selfie and see only the photos they appear in.",
       },
       {
         question: "Who can upload photos?",

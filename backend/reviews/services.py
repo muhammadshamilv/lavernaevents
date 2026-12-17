@@ -1,6 +1,7 @@
 """Rules for taking in and moderating reviews (kept apart from the views so
 they are easy to test)."""
 
+import hashlib
 from datetime import timedelta
 
 from django.core.cache import cache
@@ -16,6 +17,12 @@ MAX_PENDING = 300
 MAX_PER_HOUR = 40
 _HOURLY_KEY = "reviews:accepted-this-hour"
 
+# One visitor (IP) may add at most this many reviews per hour, so one
+# person cannot use up the shared hourly cap for everyone (audit L4).
+# Counted in the cache: shared across workers only with Redis (REDIS_URL);
+# with the default per-process cache each worker counts on its own.
+MAX_PER_IP_PER_HOUR = 3
+
 PUBLIC_LIMIT = 12
 
 
@@ -27,25 +34,43 @@ class ReviewRejected(Exception):
         self.message = message
 
 
+def _ip_key(client_ip: str) -> str:
+    # Hashed: no raw address in cache keys.
+    return "reviews:ip:" + hashlib.sha256(client_ip.encode()).hexdigest()[:32]
+
+
+def _count(key: str) -> int:
+    return int(cache.get(key, 0))
+
+
 def _count_this_hour() -> int:
-    return int(cache.get(_HOURLY_KEY, 0))
+    return _count(_HOURLY_KEY)
 
 
-def _note_accepted() -> None:
+def _bump(key: str) -> None:
     # add() creates the key with its 1-hour life only the first time.
-    cache.add(_HOURLY_KEY, 0, timeout=3600)
+    cache.add(key, 0, timeout=3600)
     try:
-        cache.incr(_HOURLY_KEY)
+        cache.incr(key)
     except ValueError:
-        cache.set(_HOURLY_KEY, 1, timeout=3600)
+        cache.set(key, 1, timeout=3600)
 
 
-def submit_review(*, name: str, title: str, rating: int, message: str) -> Review | None:
+def _note_accepted(client_ip: str = "") -> None:
+    _bump(_HOURLY_KEY)
+    if client_ip:
+        _bump(_ip_key(client_ip))
+
+
+def submit_review(*, name: str, title: str, rating: int, message: str, client_ip: str = "") -> Review | None:
     """Store a new, unpublished review.
 
     Returns None when the same words from the same name already arrived in the
     last day (a double-click or a retry): the visitor still sees "thank you".
     """
+
+    if client_ip and _count(_ip_key(client_ip)) >= MAX_PER_IP_PER_HOUR:
+        raise ReviewRejected("Thank you for your reviews! Please wait an hour before sending another.")
 
     if _count_this_hour() >= MAX_PER_HOUR:
         raise ReviewRejected("We're receiving a lot of reviews right now. Please try again a little later.")
@@ -58,7 +83,7 @@ def submit_review(*, name: str, title: str, rating: int, message: str) -> Review
         return None
 
     review = Review.objects.create(name=name, title=title, rating=rating, message=message)
-    _note_accepted()
+    _note_accepted(client_ip)
     return review
 
 

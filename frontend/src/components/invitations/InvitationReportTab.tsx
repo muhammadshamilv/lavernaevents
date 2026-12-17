@@ -67,7 +67,10 @@ function SendSummaryTable({ summary }: { summary: SendSummary }) {
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-100">
-        {(Object.keys(summary) as InvitationChannel[]).map((channel) => (
+        {(Object.keys(summary) as InvitationChannel[])
+          // Voice is switched off: its row shows only where there is old history.
+          .filter((channel) => channel !== "VOICE_CALL" || summary[channel].sent + summary[channel].failed > 0)
+          .map((channel) => (
           <tr key={channel}>
             <td className="py-2.5 pr-4 font-medium text-[var(--brand-navy)]">
               {CHANNEL_LABEL[channel]}

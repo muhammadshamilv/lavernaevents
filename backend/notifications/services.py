@@ -771,23 +771,16 @@ def _get_or_create_invitation_for_active(active: ActiveFilledTemplate, guest) ->
 # ---------------------------------------------------------------------
 
 def ensure_sendable_active_template(event, organizer) -> ActiveFilledTemplate:
-    """Return the organizer's active filled template, or raise a clear
-    InvitationError if there isn't one usable for this event."""
+    """Return the organizer's active filled template for this event, or
+    raise a clear InvitationError if this event has none."""
 
-    active = get_active_filled_template(organizer)
+    active = get_active_filled_template(organizer, event)
 
     if active is None:
         raise InvitationError(
-            "No template is currently selected. Go to the Templates page, "
-            "select a template, fill it in, and confirm before sending.",
+            "No template is selected for this event yet. Go to the Templates page, "
+            "select a template, fill it in for this event, and confirm before sending.",
             code="no_active_template",
-        )
-
-    if active.event_id != event.id:
-        raise InvitationError(
-            "Your currently active template is set up for a different event. "
-            "Go to the Templates page and select/fill a template for this event first.",
-            code="active_template_wrong_event",
         )
 
     return active
@@ -1240,9 +1233,9 @@ def send_reminder_to_guest(event, guest, organizer, channel: str | None = None) 
             code="no_previous_invitation",
         )
 
-    active = get_active_filled_template(organizer)
+    active = get_active_filled_template(organizer, event)
 
-    if active is not None and active.event_id == event.id:
+    if active is not None:
         return send_active_template_to_guest(
             event=event,
             guest=guest,

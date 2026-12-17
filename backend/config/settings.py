@@ -565,6 +565,12 @@ DEFAULT_COUNTRY_CODE = config("DEFAULT_COUNTRY_CODE", default="91")
 # event date (local time); invitations and reminders stop after the event date.
 RSVP_CLOSE_DAYS_AFTER_EVENT = config("RSVP_CLOSE_DAYS_AFTER_EVENT", default=1, cast=int)
 
+# Face data (the numbers describing each face in gallery photos) is deleted
+# this many days after the event date by `manage.py purge_face_data`; from
+# then on the event's selfie search answers "closed" (gallery/retention.py).
+# The Privacy page states the same number (VITE_FACE_DATA_RETENTION_DAYS).
+FACE_DATA_RETENTION_DAYS = config("FACE_DATA_RETENTION_DAYS", default=90, cast=int)
+
 # Public address of THIS backend (used in invitation image links and the
 # WhatsApp share preview). On Render this is your https://<name>.onrender.com URL.
 PUBLIC_BACKEND_URL = config("PUBLIC_BACKEND_URL", default="")

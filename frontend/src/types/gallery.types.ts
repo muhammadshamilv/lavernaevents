@@ -40,7 +40,8 @@ export interface GalleryPage {
 }
 
 /** GET/POST /events/:id/gallery/face-scan/ - how far the "find my photos"
- * face scanning of this event's photos has got (photos only, not videos). */
+ * face scanning of this event's gallery has got (videos too when the server
+ * supports them). */
 export interface FaceScanSummary {
   total: number;
   pending: number;
@@ -51,6 +52,9 @@ export interface FaceScanSummary {
   available: boolean;
   /** false when the organizer's plan does not include QR codes / face search. */
   plan_enabled: boolean;
+  videos_supported: boolean;
+  /** true once face data for this event is past its retention period. */
+  retention_closed: boolean;
 }
 
 // ---------------------------------------------------------------------------

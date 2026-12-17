@@ -628,13 +628,19 @@ def get_or_create_invitation(event, guest, template_id, organizer) -> Invitation
             code="template_missing_body",
         )
 
-    try:
-        check_template_limit(organizer, template)
+    # Lock the organizer so two requests cannot both pass the limit check
+    # before either adds to the library (audit L6), as the fill and upload
+    # paths already do.
+    with transaction.atomic():
+        get_user_model().objects.select_for_update().get(pk=organizer.pk)
 
-    except LimitExceededError as error:
-        raise InvitationError(error.message, code=error.code)
+        try:
+            check_template_limit(organizer, template)
 
-    add_template_to_library(organizer, template)
+        except LimitExceededError as error:
+            raise InvitationError(error.message, code=error.code)
+
+        add_template_to_library(organizer, template)
 
     existing = Invitation.objects.filter(guest=guest, template=template).first()
 
@@ -840,10 +846,11 @@ def _clean_style_values(values: dict) -> dict:
 
 def fill_active_template(organizer, template_id: int, event_id: int, standard_values: dict, custom_values: dict) -> ActiveFilledTemplate:
     """Select a template, tie it to an event, and confirm its filled-in
-    content as the organizer's ONE active filled template.
+    content as the organizer's active filled template FOR THAT EVENT.
 
-    This REPLACES any previously active filled template for this
-    organizer (OneToOneField). standard_values should normally start as
+    This REPLACES only the template previously filled in for the same
+    event; other events keep theirs (Phase 4, one row per organizer and
+    event). standard_values should normally start as
     the event's own auto-filled values but may be edited by the organizer
     before confirming; custom_values must cover every TemplateCustomField
     this template defines.
@@ -939,9 +946,9 @@ def fill_active_template(organizer, template_id: int, event_id: int, standard_va
 
         active, _created = ActiveFilledTemplate.objects.update_or_create(
             organizer=organizer,
+            event=event,
             defaults={
                 "template": template,
-                "event": event,
                 "standard_values": merged_standard,
                 "custom_values": {k: custom_values[k] for k in required_custom_keys},
                 "rendered_preview_text": rendered_preview_text,
@@ -951,17 +958,42 @@ def fill_active_template(organizer, template_id: int, event_id: int, standard_va
     return active
 
 
-def get_active_filled_template(organizer) -> ActiveFilledTemplate | None:
-    """Return the organizer's current active filled template, or None."""
+def get_active_filled_template(organizer, event=None) -> ActiveFilledTemplate | None:
+    """Return the organizer's active filled template for `event` (an Event
+    or its id), or None.
 
-    return ActiveFilledTemplate.objects.filter(organizer=organizer).select_related("template", "event").first()
+    Without an event, returns the most recently confirmed one (the
+    behaviour callers had when there was only one per organizer)."""
+
+    rows = ActiveFilledTemplate.objects.filter(organizer=organizer).select_related("template", "event")
+
+    if event is not None:
+        return rows.filter(event=event).first()
+
+    return rows.order_by("-updated_at", "-pk").first()
 
 
-def deselect_active_template(organizer) -> None:
-    """Clear the organizer's active filled template, returning the
-    Templates page to its background-only state."""
+def list_active_filled_templates(organizer):
+    """Every event's active filled template for this organizer, newest
+    first."""
 
-    ActiveFilledTemplate.objects.filter(organizer=organizer).delete()
+    return (
+        ActiveFilledTemplate.objects.filter(organizer=organizer)
+        .select_related("template", "event")
+        .order_by("-updated_at", "-pk")
+    )
+
+
+def deselect_active_template(organizer, event=None) -> None:
+    """Clear the organizer's active filled template for `event`, returning
+    that event to "no template selected". Without an event, clears the
+    most recently confirmed one (same row get_active_filled_template
+    returns)."""
+
+    active = get_active_filled_template(organizer, event)
+
+    if active is not None:
+        active.delete()
 
 
 def render_active_template_for_guest(active: ActiveFilledTemplate, guest) -> str:

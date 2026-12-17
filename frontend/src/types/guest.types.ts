@@ -36,7 +36,7 @@ export interface Guest {
   response_status: ResponseStatus;
   responded_at: string | null;
   /** Why the guest can't come (only while they have declined). */
-  decline_reason?: string;
+  decline_reason: string;
   /** When the guest asked not to be contacted again (null = may be contacted).
    *  Every send and reminder skips them while it is set. */
   contact_opt_out_at?: string | null;

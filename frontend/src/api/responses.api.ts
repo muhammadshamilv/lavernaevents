@@ -24,7 +24,7 @@ export async function getInvitationByToken(
   responseToken: string
 ): Promise<InvitationPublicDetails> {
   const response = await apiClient.get<ApiResponse<InvitationPublicDetails>>(
-    `/respond/${responseToken}/`
+    `/respond/${encodeURIComponent(responseToken)}/`
   );
   return response.data.data;
 }
@@ -34,7 +34,7 @@ export async function submitGuestResponse(
   payload: SubmitResponsePayload
 ): Promise<SubmitResponseResult> {
   const response = await apiClient.post<ApiResponse<SubmitResponseResult>>(
-    `/respond/${responseToken}/`,
+    `/respond/${encodeURIComponent(responseToken)}/`,
     payload
   );
   return response.data.data;
@@ -47,7 +47,7 @@ export async function setContactOptOut(
   optOut: boolean
 ): Promise<ContactOptOutResult> {
   const response = await apiClient.post<ApiResponse<ContactOptOutResult>>(
-    `/respond/${responseToken}/opt-out/`,
+    `/respond/${encodeURIComponent(responseToken)}/opt-out/`,
     { opt_out: optOut }
   );
   return response.data.data;

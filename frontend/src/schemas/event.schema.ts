@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type { EventStatus, EventType } from "@/types/event.types";
 
+// Same limits as events/serializers.py.
+export const MAX_DESCRIPTION_CHARS = 5000;
+export const MAX_ADDRESS_CHARS = 1000;
+
 const EVENT_TYPE_VALUES: [EventType, ...EventType[]] = [
   "WEDDING",
   "RECEPTION",
@@ -63,13 +67,21 @@ const eventShape = {
     .max(100, "Label must be 100 characters or fewer.")
     .optional(),
   host_name: z.string().trim().max(150, "Host name must be 150 characters or fewer.").optional(),
-  description: z.string().trim().optional(),
+  description: z
+    .string()
+    .trim()
+    .max(MAX_DESCRIPTION_CHARS, `Description must be ${MAX_DESCRIPTION_CHARS} characters or fewer.`)
+    .optional(),
   event_date: baseEventDate,
   event_time: z.string().min(1, "Start time is required."),
   // Optional. May be earlier than the start time (event runs past midnight).
   event_end_time: z.string().optional(),
   venue_name: z.string().trim().max(200, "Venue name must be 200 characters or fewer.").optional(),
-  address: z.string().trim().optional(),
+  address: z
+    .string()
+    .trim()
+    .max(MAX_ADDRESS_CHARS, `Address must be ${MAX_ADDRESS_CHARS} characters or fewer.`)
+    .optional(),
   google_maps_link: z
     .union([
       z

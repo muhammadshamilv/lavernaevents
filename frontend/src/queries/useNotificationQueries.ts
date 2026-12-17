@@ -12,6 +12,7 @@ import {
   sendPendingWhatsAppReminder,
   sendReminder,
 } from "@/api/notifications.api";
+import { invalidateEventDerived } from "@/queries/invalidate";
 import { guestKeys } from "@/queries/useGuestQueries";
 import { invitationKeys } from "@/queries/useInvitationQueries";
 import { getApiErrorMessage } from "@/lib/apiError";
@@ -51,6 +52,7 @@ export function useSendInvitationMutation(eventId: number) {
       // side effect of the first real send going through.
       queryClient.invalidateQueries({ queryKey: invitationKeys.templates });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId, { quota: true }),
   });
 }
 
@@ -63,6 +65,7 @@ export function useMarkWhatsAppSentMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: notificationLogKeys.lists(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId, { quota: true }),
   });
 }
 
@@ -75,6 +78,7 @@ export function useRetryNotificationMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: notificationLogKeys.lists(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId, { quota: true }),
   });
 }
 
@@ -87,6 +91,7 @@ export function useSendReminderMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: notificationLogKeys.lists(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId, { quota: true }),
   });
 }
 
@@ -105,6 +110,7 @@ export function useSendPendingWhatsAppReminderMutation() {
       // replied, event closed), so refresh the list either way.
       queryClient.invalidateQueries({ queryKey: ["invitations", "pending-whatsapp-reminders"] });
     },
+    onSettled: () => invalidateEventDerived(queryClient, undefined, { quota: true }),
   });
 }
 
@@ -223,6 +229,7 @@ export function useBulkSendInvitations(eventId: number) {
         queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
         queryClient.invalidateQueries({ queryKey: notificationLogKeys.lists(eventId) });
         queryClient.invalidateQueries({ queryKey: invitationKeys.templates });
+        invalidateEventDerived(queryClient, eventId, { quota: true });
       }
 
       return current;

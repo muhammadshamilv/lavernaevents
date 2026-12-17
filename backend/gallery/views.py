@@ -17,6 +17,7 @@ from .models import GalleryMedia
 from .overview import DEFAULT_PAGE_SIZE as OVERVIEW_PAGE_SIZE
 from .overview import MAX_PAGE_SIZE as OVERVIEW_MAX_PAGE_SIZE
 from .overview import get_overview_page
+from .retention import retention_days
 from .serializers import GalleryMediaSerializer, GalleryMediaUploadSerializer
 from .services import (
     GalleryError,
@@ -248,7 +249,12 @@ class EventFaceScanView(APIView):
         # and leaves photos waiting. Opening the gallery picks them up again.
         # Failed photos are NOT retried here (that is the "Scan again" button),
         # so this can never loop on a photo that cannot be read.
-        if summary["pending"] and summary["available"] and summary["plan_enabled"]:
+        if (
+            summary["pending"]
+            and summary["available"]
+            and summary["plan_enabled"]
+            and not summary["retention_closed"]
+        ):
             start_background_scan()
 
         return Response(
@@ -268,6 +274,17 @@ class EventFaceScanView(APIView):
                     "errors": {"plan": ["Face search is not included in your plan."]},
                 },
                 status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if summary["retention_closed"]:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Face search for this event has ended: face data is deleted "
+                    f"{retention_days()} days after the event date.",
+                    "errors": {"event": ["Face search for this event has ended."]},
+                },
+                status=status.HTTP_410_GONE,
             )
 
         if not summary["available"]:

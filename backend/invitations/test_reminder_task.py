@@ -18,10 +18,11 @@ from django.utils import timezone
 from common.testing import future_date
 from events.models import Event
 from guests.models import Guest
+from notifications.models import NotificationLog
 from notifications.services import NotificationError
 
 from . import tasks
-from .models import InvitationSend, ReminderSchedule
+from .models import ActiveFilledTemplate, InvitationSend, ReminderSchedule
 from .services import InvitationError
 
 
@@ -305,7 +306,8 @@ class ReminderForAnEarlierEventTests(TestCase):
 
         self.invitation = Invitation.objects.get(guest=self.guest)
 
-        # The organizer now works on a second event: the active template moves.
+        # The organizer now fills a template for a second event; the first
+        # event keeps its own (Phase 4: one active template per event).
         SendFixture.make_event(self.organizer)
 
     def test_the_reminder_resends_the_existing_invitation(self):
@@ -321,10 +323,13 @@ class ReminderForAnEarlierEventTests(TestCase):
         self.assertEqual(reminder.event, self.first_event)
         self.assertEqual(reminder.template, self.invitation.template)
 
-    def test_a_manual_send_for_the_first_event_still_asks_for_the_template(self):
+    def test_a_manual_send_for_the_first_event_works_without_reconfirming(self):
         from notifications.services import send_active_template_to_guest
 
-        with self.assertRaises(InvitationError) as raised:
-            send_active_template_to_guest(self.first_event, self.guest, self.organizer, channel="SMS")
+        NotificationLog.objects.update(created_at=timezone.now() - timedelta(hours=48))
+        InvitationSend.objects.update(sent_at=timezone.now() - timedelta(hours=48))
 
-        self.assertEqual(raised.exception.code, "active_template_wrong_event")
+        send_active_template_to_guest(self.first_event, self.guest, self.organizer, channel="SMS")
+
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(ActiveFilledTemplate.objects.filter(organizer=self.organizer).count(), 2)

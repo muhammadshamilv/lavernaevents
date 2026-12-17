@@ -1,10 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { invalidateEventDerived } from "@/queries/invalidate";
 import {
   createGuest,
   createGuestCategory,
   deleteGuest,
   deleteGuestCategory,
-  getGuestById,
   getGuestCategories,
   getGuests,
   importGuestsCsv,
@@ -37,14 +37,6 @@ export function useGuests(eventId: number, params: GuestsQueryParams = {}) {
   });
 }
 
-export function useGuest(eventId: number, guestId: number | undefined) {
-  return useQuery({
-    queryKey: guestKeys.detail(eventId, guestId ?? 0),
-    queryFn: () => getGuestById(eventId, guestId as number),
-    enabled: !!guestId,
-  });
-}
-
 export function useCreateGuestMutation(eventId: number) {
   const queryClient = useQueryClient();
 
@@ -54,6 +46,7 @@ export function useCreateGuestMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -68,6 +61,7 @@ export function useUpdateGuestMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
       queryClient.setQueryData(guestKeys.detail(eventId, guest.id), guest);
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -80,6 +74,7 @@ export function useDeleteGuestMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -93,6 +88,7 @@ export function useImportGuestsCsvMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -105,6 +101,7 @@ export function useImportGuestsFromContactsMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -143,7 +140,10 @@ export function useUpdateGuestCategoryMutation(eventId: number) {
     }) => updateGuestCategory(eventId, categoryId, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
+      // Guest cards show the category name.
+      queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }
 
@@ -156,5 +156,6 @@ export function useDeleteGuestCategoryMutation(eventId: number) {
       queryClient.invalidateQueries({ queryKey: guestKeys.categories(eventId) });
       queryClient.invalidateQueries({ queryKey: guestKeys.lists(eventId) });
     },
+    onSettled: () => invalidateEventDerived(queryClient, eventId),
   });
 }

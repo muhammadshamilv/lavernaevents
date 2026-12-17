@@ -73,6 +73,14 @@ class ScannedEventSerializer(serializers.Serializer):
     name = serializers.CharField()
     event_date = serializers.DateField()
     cover_image = serializers.SerializerMethodField()
+    # Phase 4: false once the event's face data has passed its retention
+    # window, so the page can say so before the guest takes a selfie.
+    face_search_open = serializers.SerializerMethodField()
+
+    def get_face_search_open(self, event) -> bool:
+        from gallery.retention import face_search_closed
+
+        return not face_search_closed(event)
 
     def get_cover_image(self, event) -> str | None:
         return _absolute_file_url(self.context.get("request"), event.cover_image)

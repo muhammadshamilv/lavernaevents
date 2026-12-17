@@ -2,9 +2,29 @@ import { ShieldCheck } from "lucide-react";
 import LegalPage, { type LegalSection } from "@/components/public/LegalPage";
 import { siteConfig } from "@/lib/siteConfig";
 
-const { name, contact } = siteConfig;
+const { name, contact, legal } = siteConfig;
 
+// TEMPORARY: used only while the Service is tested on these hosts. Delete this
+// list (and the line using it below) when the move to Hostinger + Cloudflare R2
+// is done.
+const TEMPORARY_HOSTS = [
+  "For now, while the Service is being tested: Supabase (database and file storage), Render (servers) and Cloudflare Pages (website hosting).",
+];
+
+// LAWYER: review this whole page, especially the face-data clauses and the
+// children's photos clause (DPDP Act s.9).
 const SECTIONS: LegalSection[] = [
+  // Hidden until VITE_LEGAL_NAME is set.
+  ...(legal.entityName
+    ? [
+        {
+          title: "Who we are",
+          paragraphs: [
+            `${name} is operated by ${legal.entityName}${legal.address ? `, ${legal.address}` : ""}.`,
+          ],
+        },
+      ]
+    : []),
   {
     title: "What this policy covers",
     paragraphs: [
@@ -27,11 +47,13 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Photos, faces and selfies",
     paragraphs: [
-      "When an event uses photo sharing, we scan the photos in its gallery for faces and keep a set of numbers describing each face in our database. This face data is used only so people at that event can find the photos they appear in, and it is removed when the photo is deleted.",
-      "When a guest takes a selfie to search, the selfie is read in memory to find matching photos and is not saved. We keep only a simple count of how many searches and matches an event had. It is not linked to a name, an RSVP or an account.",
+      "When an event uses photo sharing, we scan the photos in its gallery for faces and keep a set of numbers describing each face (\"face data\") in our database. Face data is used only so people at that event can find the photos they appear in.",
+      `Face data is deleted ${legal.faceDataRetentionDays} days after the event date, and photo search for that event then closes. This time limit applies to face data only. It does not delete the photos or videos: they stay in the event gallery until the organizer deletes them or asks us to. Face data is also removed whenever its photo is deleted.`,
+      "When a guest takes a selfie to search, the selfie is processed in memory to find matching photos and is not stored: it is not saved to our storage or database. We keep only a simple count of how many searches and matches an event had. It is not linked to a name, an RSVP or an account.",
+      "Before a guest searches, the page tells them how the selfie is used and asks them to agree.",
     ],
     callout:
-      "Organizers choose which photos to upload and who receives the event's QR code or link. Photo search is available only to people who have that link.",
+      "Organizers choose which photos to upload and who receives the event's QR code or link, and can switch the QR code off at any time. Photo search is available only to people who have that link.",
   },
   {
     title: "How we use it",
@@ -48,6 +70,7 @@ const SECTIONS: LegalSection[] = [
     title: "Guest details you add",
     paragraphs: [
       "If you add guests, you decide who to invite and you are responsible for having a good reason to contact them. We handle their details only to provide the Service to you, such as sending the invitation and recording their reply. We do not use guest details for our own marketing.",
+      "Every invitation page has a button for guests who do not want to be contacted again. After a guest uses it, the Service sends that guest no further invitations or reminders, and the organizer can see that the guest opted out. WhatsApp messages are sent by the organizer from their own phone, so a guest who opts out should also tell the organizer.",
     ],
   },
   {
@@ -57,8 +80,11 @@ const SECTIONS: LegalSection[] = [
     ],
     items: [
       "Razorpay, to process payments.",
-      "Brevo (email) and Fast2SMS (SMS), to deliver the messages you send.",
-      "Supabase (database and file storage), Render (servers) and Cloudflare (website delivery), to host the Service.",
+      "Fast2SMS, to send SMS messages and one-time codes.",
+      "Brevo, to send email.",
+      "Cloudflare R2 and Cloudflare's network, to store and deliver photos and other files.",
+      "Hostinger, for the servers and database that run the Service.",
+      ...TEMPORARY_HOSTS,
       "Authorities, when the law requires it.",
     ],
     callout:
@@ -73,7 +99,7 @@ const SECTIONS: LegalSection[] = [
   {
     title: "How long we keep it",
     paragraphs: [
-      "We keep your account details while your account is open. Events, guest lists and photos stay until you delete them or ask us to, and we do not delete them automatically, so please remove anything you no longer need. Payment records are kept for as long as the law and our accounting require.",
+      `We keep your account details while your account is open. Events, guest lists, photos and videos stay until you delete them or ask us to, and we do not delete them automatically, so please remove anything you no longer need. The one exception is face data, which is deleted ${legal.faceDataRetentionDays} days after the event date (see "Photos, faces and selfies" above). Payment records are kept for as long as the law and our accounting require.`,
     ],
   },
   {
@@ -85,13 +111,14 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Your choices",
     paragraphs: [
-      `You can view and update your name and photo in Account settings, and delete photos from a gallery yourself. To ask us to correct or delete other information, including a guest's details, your account or a review you wrote, email ${contact.email}. Where India's Digital Personal Data Protection Act, 2023 or other law gives you rights over your data, we will honour them. Guests who do not want to receive invitations can tell the organizer or us, and we will help stop them.`,
+      `You can view and update your name and photo in Account settings, and delete photos from a gallery yourself. To ask us to correct or delete other information, including a guest's details, your account or a review you wrote, email ${contact.email}. Where India's Digital Personal Data Protection Act, 2023 or other law gives you rights over your data, we will honour them. Guests who do not want to receive invitations can use the button on their invitation page, or tell the organizer or us.`,
     ],
   },
   {
     title: "Children",
     paragraphs: [
       "The Service is meant for adults who organize events. We do not knowingly collect personal information from children for their own accounts.",
+      "Event photos can show children. Organizers who upload photos of children are responsible for having the consent of a parent or lawful guardian, and we remove such photos when a parent or guardian asks.",
     ],
   },
   {
@@ -103,9 +130,21 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Contact",
     paragraphs: [
-      `For any privacy question or request, email ${contact.email}${contact.phone ? `, call ${contact.phone}` : ""}, or write to ${contact.location}.`,
+      `For any privacy question or request, email ${contact.email}${contact.phone ? `, call ${contact.phone}` : ""}, or write to ${legal.address ?? contact.location}.`,
     ],
   },
+  // Hidden until VITE_GRIEVANCE_NAME and VITE_GRIEVANCE_EMAIL are set.
+  // LAWYER: confirm the 30-day response time.
+  ...(legal.grievanceName && legal.grievanceEmail
+    ? [
+        {
+          title: "Grievance Officer",
+          paragraphs: [
+            `If you have a complaint about how your personal information is handled, write to our Grievance Officer, ${legal.grievanceName}, at ${legal.grievanceEmail}. We aim to respond within 30 days.`,
+          ],
+        },
+      ]
+    : []),
 ];
 
 export default function Privacy() {
@@ -116,7 +155,7 @@ export default function Privacy() {
       icon={ShieldCheck}
       title="Privacy Policy"
       intro={`What ${name} collects, why, who sees it, and the choices you have.`}
-      updated="13 October 2026"
+      updated={legal.updated}
       sections={SECTIONS}
     />
   );

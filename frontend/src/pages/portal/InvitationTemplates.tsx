@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Check, ChevronRight, Clock, ImageIcon, LayoutTemplate, Palette, Pencil, Plus, Search, Sparkles, Trash2, Type, X } from "lucide-react";
 import { Card, FormError } from "@/components/ui/card";
@@ -8,9 +8,10 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Modal, ModalActions } from "@/components/ui/modal";
+import { Select } from "@/components/ui/select";
 import { PageHeader, SectionLabel } from "@/components/portal/PortalUI";
 import {
-  useActiveFilledTemplate,
+  useActiveFilledTemplates,
   useActiveTemplatePreview,
   useDeleteCustomTemplateMutation,
   useDeselectActiveTemplateMutation,
@@ -19,7 +20,7 @@ import {
   useInvitationTemplates,
   useTemplateUsage,
 } from "@/queries/useInvitationQueries";
-import { useEvents } from "@/queries/useEventQueries";
+import { useEvent, useEvents } from "@/queries/useEventQueries";
 import { resolveMediaUrl } from "@/lib/media";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
@@ -63,7 +64,8 @@ function useDialogBehaviour(onClose: () => void) {
 
 export default function InvitationTemplates() {
   const { data: templates, isLoading, isError } = useInvitationTemplates();
-  const { data: activeTemplate, isLoading: activeLoading } = useActiveFilledTemplate();
+  const { data: activeList, isLoading: activeLoading } = useActiveFilledTemplates();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { data: usage } = useTemplateUsage();
   const deselectMutation = useDeselectActiveTemplateMutation();
   const deleteMutation = useDeleteCustomTemplateMutation();
@@ -72,6 +74,18 @@ export default function InvitationTemplates() {
   const [fillingTemplate, setFillingTemplate] = useState<InvitationTemplate | null>(null);
   const [removingTemplate, setRemovingTemplate] = useState<InvitationTemplate | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+
+  // ?event=<id> picks which event's template is shown; without it, the most
+  // recently confirmed one.
+  const requestedEventId = Number(searchParams.get("event")) || null;
+  const selectedEventId = requestedEventId ?? activeList?.[0]?.event ?? null;
+  const activeTemplate = activeList?.find((row) => row.event === selectedEventId) ?? null;
+  // Arrived for an event (from its Guests page) that has no template yet.
+  const eventWithoutTemplate = !activeLoading && !activeTemplate ? requestedEventId : null;
+  const { data: waitingEvent } = useEvent(eventWithoutTemplate ?? undefined);
+
+  const showEvent = (eventId: number | null) =>
+    setSearchParams(eventId === null ? {} : { event: String(eventId) }, { replace: true });
 
   const limitReached =
     !!usage && usage.template_limit !== null && usage.template_count >= usage.template_limit;
@@ -100,7 +114,7 @@ export default function InvitationTemplates() {
           description={
             <>
               Select a template and fill it in once for an event. Then go to the Guests page,
-              choose how to send (WhatsApp, Email, SMS or Voice Call) and send.
+              choose how to send (WhatsApp, Email or SMS) and send.
               {usage && (
                 <span
                   className={cn(
@@ -128,11 +142,44 @@ export default function InvitationTemplates() {
 
         {/* The selected template, shown separately with the organizer's
             text drawn on it exactly as guests will receive it. */}
-        {!activeLoading && activeTemplate && (
+        {activeList && (activeList.length > 1 || (eventWithoutTemplate && activeList.length > 0)) && (
+          <div className="mt-6 max-w-sm">
+            <Label htmlFor="active-template-event">Show the template for</Label>
+            <Select
+              id="active-template-event"
+              value={selectedEventId ?? ""}
+              onChange={(e) => showEvent(Number(e.target.value))}
+            >
+              {eventWithoutTemplate && (
+                <option value={eventWithoutTemplate}>
+                  {waitingEvent?.name ?? "This event"} (no template yet)
+                </option>
+              )}
+              {activeList.map((row) => (
+                <option key={row.event} value={row.event}>
+                  {row.event_name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
+
+        {eventWithoutTemplate && waitingEvent && (
+          <p className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-800 ring-1 ring-amber-100">
+            No template for "{waitingEvent.name}" yet. Choose one below to fill it in for this event.
+          </p>
+        )}
+
+        {activeTemplate && (
           <ActiveTemplatePanel
+            active={activeTemplate}
             template={activeTemplateDefinition}
             onEdit={() => activeTemplateDefinition && setFillingTemplate(activeTemplateDefinition)}
-            onDeselect={() => deselectMutation.mutate()}
+            onDeselect={() =>
+              deselectMutation.mutate(activeTemplate.event, {
+                onSuccess: () => showEvent(null),
+              })
+            }
             isDeselecting={deselectMutation.isPending}
           />
         )}
@@ -289,7 +336,7 @@ export default function InvitationTemplates() {
       {removingTemplate && (
         <RemoveTemplateDialog
           template={removingTemplate}
-          isActive={activeTemplate?.template === removingTemplate.id}
+          isActive={!!activeList?.some((row) => row.template === removingTemplate.id)}
           isRemoving={deleteMutation.isPending}
           errorMessage={removeError}
           onConfirm={handleRemove}
@@ -305,6 +352,8 @@ export default function InvitationTemplates() {
               ? activeTemplate
               : undefined
           }
+          defaultEventId={eventWithoutTemplate ?? undefined}
+          onConfirmed={showEvent}
           onClose={() => setFillingTemplate(null)}
         />
       )}
@@ -339,7 +388,7 @@ function RemoveTemplateDialog({
       description={
         <>
           This frees up a template slot.
-          {isActive && " It is your active template, so it will be deselected too."} Invitations
+          {isActive && " It is active for one or more of your events, so it will be deselected there too."} Invitations
           you already sent are not affected.
         </>
       }
@@ -419,20 +468,22 @@ function PreviewCard({
 // ---------------------------------------------------------------------
 
 function ActiveTemplatePanel({
+  active,
   template,
   onEdit,
   onDeselect,
   isDeselecting,
 }: {
+  active: ActiveFilledTemplate;
   template: InvitationTemplate | null;
   onEdit: () => void;
   onDeselect: () => void;
   isDeselecting: boolean;
 }) {
-  const { data: active } = useActiveFilledTemplate();
-  const { data: preview, isLoading: previewLoading } = useActiveTemplatePreview(active?.updated_at);
-
-  if (!active) return null;
+  const { data: preview, isLoading: previewLoading } = useActiveTemplatePreview(
+    active.event,
+    active.updated_at
+  );
 
   const labelForCustom = (key: string) =>
     template?.custom_fields.find((field) => field.field_key === key)?.label ?? prettifyKey(key);
@@ -490,7 +541,7 @@ function ActiveTemplatePanel({
             )}
 
             <p className="mt-4 rounded-xl bg-white/60 px-3 py-2 text-sm text-slate-500">
-              Next: open the Guests page, choose WhatsApp, Email, SMS or Voice Call, and send.
+              Next: open the Guests page, choose WhatsApp, Email or SMS, and send.
             </p>
 
             <div className="mt-auto flex flex-wrap gap-2 pt-5">
@@ -517,11 +568,16 @@ function ActiveTemplatePanel({
 function FillTemplateDialog({
   template,
   initial,
+  defaultEventId,
+  onConfirmed,
   onClose,
 }: {
   template: InvitationTemplate;
   /** The organizer's existing fill of THIS template, when editing it. */
   initial?: ActiveFilledTemplate;
+  /** Preselected event (arrived from that event's Guests page). */
+  defaultEventId?: number;
+  onConfirmed: (eventId: number) => void;
   onClose: () => void;
 }) {
   useInvitationFonts();
@@ -540,8 +596,10 @@ function FillTemplateDialog({
   });
 
   // Editing an existing fill skips straight to the form with its values.
-  const [step, setStep] = useState<FillStep>(initial ? "fill-fields" : "pick-event");
-  const [eventId, setEventId] = useState<number | null>(initial ? initial.event : null);
+  const [step, setStep] = useState<FillStep>(
+    initial || defaultEventId ? "fill-fields" : "pick-event"
+  );
+  const [eventId, setEventId] = useState<number | null>(initial?.event ?? defaultEventId ?? null);
   const [standardValues, setStandardValues] = useState<Record<string, string>>(
     initial ? initial.standard_values : {}
   );
@@ -607,6 +665,7 @@ function FillTemplateDialog({
       {
         onSuccess: (active) => {
           setConfirmedActive(active);
+          onConfirmed(active.event);
         },
         onError: (error) => {
           setErrorMessage(getApiErrorMessage(error, "Couldn't fill in this template."));
@@ -987,7 +1046,7 @@ function ConfirmedStep({
   active: ActiveFilledTemplate;
   onClose: () => void;
 }) {
-  const { data: preview, isLoading } = useActiveTemplatePreview(active.updated_at);
+  const { data: preview, isLoading } = useActiveTemplatePreview(active.event, active.updated_at);
 
   return (
     <div className="mt-6">

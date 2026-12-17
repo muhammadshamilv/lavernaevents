@@ -45,23 +45,25 @@ export async function downloadEventQRCodeFile(
 // --- Guest-facing (public, no auth) ------------------------------------
 
 export async function getScannedEvent(token: string): Promise<ScannedEvent> {
-  const response = await apiClient.get<ApiResponse<ScannedEvent>>(`/qr/${token}/`);
+  const response = await apiClient.get<ApiResponse<ScannedEvent>>(`/qr/${encodeURIComponent(token)}/`);
   return response.data.data;
 }
 
 /** One selfie, or up to 3 of the same guest (front and slightly to each
- * side): the server uses whichever matches a photo best. */
+ * side): the server uses whichever matches a photo best. Call only after
+ * the guest ticked the consent box; the server refuses without it. */
 export async function matchSelfie(
   token: string,
   selfies: File | File[]
 ): Promise<SelfieMatchResult> {
   const formData = new FormData();
+  formData.append("consent", "true");
   for (const selfie of Array.isArray(selfies) ? selfies : [selfies]) {
     formData.append("selfie", selfie);
   }
 
   const response = await apiClient.post<ApiResponse<SelfieMatchResult>>(
-    `/qr/${token}/selfie/`,
+    `/qr/${encodeURIComponent(token)}/selfie/`,
     formData,
     MULTIPART_CONFIG
   );

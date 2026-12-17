@@ -2,9 +2,21 @@ import { FileText } from "lucide-react";
 import LegalPage, { type LegalSection } from "@/components/public/LegalPage";
 import { siteConfig } from "@/lib/siteConfig";
 
-const { name, contact } = siteConfig;
+const { name, contact, legal } = siteConfig;
 
+// LAWYER: review "Photos and face search" and "Governing law" (Courts at Kochi).
 const SECTIONS: LegalSection[] = [
+  // Hidden until VITE_LEGAL_NAME is set.
+  ...(legal.entityName
+    ? [
+        {
+          title: "Who we are",
+          paragraphs: [
+            `${name} is operated by ${legal.entityName}${legal.address ? `, ${legal.address}` : ""}.`,
+          ],
+        },
+      ]
+    : []),
   {
     title: "About these terms",
     paragraphs: [
@@ -24,8 +36,10 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Plans, topups and prices",
     paragraphs: [
-      "The Service is offered through membership plans and optional topup packs (extra invitations or voice calls). Each plan lists what it includes, such as the number of events, invitations, voice calls and storage, together with its price and duration on our Pricing page.",
-      "All prices are shown in Indian Rupees (INR). Any applicable taxes are shown before you pay. A plan is a one-time purchase for the period shown and does not renew automatically. When you upgrade, your current plan is replaced once the payment succeeds, and unused topup credits carry over.",
+      "The Service is offered through membership plans and optional topup packs (extra invitations). Each plan lists what it includes, such as the number of events, invitations and storage, together with its price and duration on our Pricing page.",
+      // CA: confirm nothing is added on top at checkout (GST) before keeping
+      // the sentence "The amount shown at checkout is the full amount you pay."
+      "All prices are shown in Indian Rupees (INR). The amount shown at checkout is the full amount you pay. A plan is a one-time purchase for the period shown and does not renew automatically. When you upgrade, your current plan is replaced once the payment succeeds, and unused topup credits carry over.",
     ],
   },
   {
@@ -43,6 +57,7 @@ const SECTIONS: LegalSection[] = [
       "Only upload photos and videos you have the right to share.",
       "Share an event's QR code or link only with people you want to see its photos, and let your guests know that photo search is available.",
       "Remove a photo, or tell us, if someone in it asks for it to be taken down.",
+      "Upload photos of children only with the consent of a parent or lawful guardian.",
     ],
   },
   {
@@ -69,7 +84,7 @@ const SECTIONS: LegalSection[] = [
   {
     title: "Messages and third-party services",
     paragraphs: [
-      "Invitations and reminders reach guests through SMS, email, voice calls and WhatsApp. SMS, email and voice calls are sent through our providers. For WhatsApp, the app opens WhatsApp on your device with the message ready and you send it yourself. We cannot guarantee delivery, because it also depends on the provider, the recipient's phone or settings and the details you entered.",
+      "Invitations and reminders reach guests through SMS, email and WhatsApp. SMS and email are sent through our providers. For WhatsApp, the app opens WhatsApp on your device with the message ready and you send it yourself. We cannot guarantee delivery, because it also depends on the provider, the recipient's phone or settings and the details you entered.",
     ],
   },
   {
@@ -112,7 +127,7 @@ export default function Terms() {
       icon={FileText}
       title="Terms & Conditions"
       intro={`The rules for using ${name}, in plain language.`}
-      updated="13 October 2026"
+      updated={legal.updated}
       sections={SECTIONS}
     />
   );

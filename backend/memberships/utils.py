@@ -35,10 +35,17 @@ def get_effective_plan(user) -> MembershipPlan | None:
     return subscription.plan
 
 
-def check_guest_limit(user, current_guest_count: int) -> None:
-    """Raise LimitExceededError if adding another guest would exceed the plan's guest_limit."""
+_LOOK_UP = object()
 
-    plan = get_effective_plan(user)
+
+def check_guest_limit(user, current_guest_count: int, plan=_LOOK_UP) -> None:
+    """Raise LimitExceededError if adding another guest would exceed the plan's guest_limit.
+
+    Pass `plan` (the result of get_effective_plan, None included) when
+    checking many rows in one go, so it is looked up once, not per row."""
+
+    if plan is _LOOK_UP:
+        plan = get_effective_plan(user)
 
     if plan is None:
         raise LimitExceededError(

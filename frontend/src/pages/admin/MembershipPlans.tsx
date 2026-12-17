@@ -49,7 +49,6 @@ const planSchema = z.object({
   storage_limit_mb: requiredCount("Storage limit"),
   total_invitations: optionalCount,
   template_limit: optionalCount,
-  voice_call_limit: optionalCount,
   gallery_enabled: z.boolean(),
   qr_code_enabled: z.boolean(),
   photographer_access_enabled: z.boolean(),
@@ -84,7 +83,6 @@ function PlanFormDialog({ plan, onClose }: { plan: AdminMembershipPlan | null; o
       storage_limit_mb: plan ? String(plan.storage_limit_mb) : "",
       total_invitations: plan?.total_invitations != null ? String(plan.total_invitations) : "",
       template_limit: plan?.template_limit != null ? String(plan.template_limit) : "",
-      voice_call_limit: plan?.voice_call_limit != null ? String(plan.voice_call_limit) : "",
       gallery_enabled: plan?.gallery_enabled ?? true,
       qr_code_enabled: plan?.qr_code_enabled ?? true,
       photographer_access_enabled: plan?.photographer_access_enabled ?? false,
@@ -104,7 +102,6 @@ function PlanFormDialog({ plan, onClose }: { plan: AdminMembershipPlan | null; o
       storage_limit_mb: Number(values.storage_limit_mb),
       total_invitations: nullableNumber(values.total_invitations),
       template_limit: nullableNumber(values.template_limit),
-      voice_call_limit: nullableNumber(values.voice_call_limit),
       gallery_enabled: values.gallery_enabled,
       qr_code_enabled: values.qr_code_enabled,
       photographer_access_enabled: values.photographer_access_enabled,
@@ -193,11 +190,6 @@ function PlanFormDialog({ plan, onClose }: { plan: AdminMembershipPlan | null; o
             <Label htmlFor="template_limit">Template library limit</Label>
             <Input id="template_limit" type="number" inputMode="numeric" min={0} placeholder="Unlimited" hasError={!!errors.template_limit} {...register("template_limit")} />
             <FormError message={errors.template_limit?.message} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="voice_call_limit">Voice call limit (0 disables voice calling)</Label>
-            <Input id="voice_call_limit" type="number" inputMode="numeric" min={0} placeholder="Unlimited" hasError={!!errors.voice_call_limit} {...register("voice_call_limit")} />
-            <FormError message={errors.voice_call_limit?.message} />
           </div>
         </div>
 
@@ -317,7 +309,6 @@ export default function MembershipPlans() {
                 <p>Storage: {plan.storage_limit_mb} MB</p>
                 <p>Invitations: {plan.total_invitations ?? "Unlimited"}</p>
                 <p>Templates: {plan.template_limit ?? "Unlimited"}</p>
-                <p>Voice calls: {plan.voice_call_limit ?? "Unlimited"}</p>
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">

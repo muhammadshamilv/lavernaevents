@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from common.permissions import IsAdminRole
+from common.throttling import get_client_ip
 
 from .models import Review
 from .serializers import AdminReviewSerializer, PublicReviewSerializer, ReviewCreateSerializer
@@ -62,6 +63,7 @@ class PublicReviewsView(APIView):
                 title=data.get("title", ""),
                 rating=data["rating"],
                 message=data["message"],
+                client_ip=get_client_ip(request),
             )
         except ReviewRejected as error:
             return _invalid(error.message, {"detail": [error.message]}, code=status.HTTP_429_TOO_MANY_REQUESTS)

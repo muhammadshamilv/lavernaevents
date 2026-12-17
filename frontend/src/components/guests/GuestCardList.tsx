@@ -173,7 +173,7 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
   };
 
   const { data, isLoading, isError } = useGuests(eventId, params);
-  const { data: active, isLoading: activeLoading } = useActiveFilledTemplate();
+  const { data: active, isLoading: activeLoading } = useActiveFilledTemplate(eventId);
   const deleteMutation = useDeleteGuestMutation(eventId);
   const sendMutation = useSendInvitationMutation(eventId);
   const sendReminderMutation = useSendReminderMutation(eventId);
@@ -208,9 +208,8 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
   const isBulkChannel = !!channelMeta?.bulk;
   const isWhatsApp = channel === "WHATSAPP";
 
-  const hasTemplate = !!active;
-  const wrongEvent = !!active && active.event !== eventId;
-  const readyToSend = hasTemplate && !wrongEvent;
+  // The template filled in for this event, if any.
+  const readyToSend = !!active;
 
   // ---- selection (bulk channels) -------------------------------------
 
@@ -402,17 +401,13 @@ export default function GuestCardList({ eventId }: GuestCardListProps) {
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
               <p className="text-sm font-medium text-amber-900">
-                {wrongEvent
-                  ? "Your selected template is set up for a different event"
-                  : "No template selected yet"}
+                No template for this event yet
               </p>
               <p className="mt-1 text-sm text-amber-800">
-                {wrongEvent
-                  ? `"${active?.template_name}" is filled in for "${active?.event_name}". Select and fill a template for this event to start sending.`
-                  : "Pick a template, fill it in for this event and confirm it before sending invitations."}
+                Pick a template, fill it in for this event and confirm it before sending invitations.
               </p>
               <Link
-                to="/portal/templates"
+                to={`/portal/templates?event=${eventId}`}
                 className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-[var(--brand-pink)] underline-offset-4 hover:underline"
               >
                 Go to Templates

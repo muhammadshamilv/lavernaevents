@@ -10,7 +10,6 @@ import {
   LayoutTemplate,
   Mail,
   PackagePlus,
-  PhoneCall,
   QrCode,
   ScanFace,
   Smartphone,
@@ -39,7 +38,7 @@ import {
 const JUMP_LINKS = [
   { href: "#invitations", label: "Invitations" },
   { href: "#rsvps", label: "RSVPs" },
-  { href: "#passes", label: "Guest passes" },
+  { href: "#qr-code", label: "Event QR code" },
   { href: "#photos", label: "Photo gallery" },
   { href: "#face-search", label: "Selfie search" },
 ];
@@ -49,11 +48,6 @@ const DETAILS: Array<{ icon: LucideIcon; title: string; description: string }> =
     icon: LayoutTemplate,
     title: "Invitation templates",
     description: "Start from a ready-made design and add your event details.",
-  },
-  {
-    icon: PhoneCall,
-    title: "Voice call reminders",
-    description: "On plans that include them, a friendly reminder call to your guests.",
   },
   {
     icon: PackagePlus,
@@ -154,7 +148,7 @@ function FeatureRow({
 export default function Features() {
   usePageMeta(
     "Features",
-    "Digital invitations on WhatsApp, email and SMS, live RSVP tracking, QR guest passes and a photo gallery where guests find their own pictures with a selfie."
+    "Digital invitations on WhatsApp, email and SMS, live RSVP tracking, an event QR code and a photo gallery where guests find their own pictures with a selfie."
   );
   const { primaryHref, primaryLabel, secondaryHref, secondaryLabel, isSignedIn } = usePrimaryCta();
 
@@ -187,7 +181,6 @@ export default function Features() {
         description="Pick a template, add your event details and send. Each guest gets a personal link, so replies always find their way back to you."
         points={[
           "Send over WhatsApp, email and SMS",
-          "Voice call reminders on plans that include them",
           "Choose how many invitations you need, and top up any time",
         ]}
         visual={<ChannelsCard className="mx-auto max-w-sm" />}
@@ -215,15 +208,15 @@ export default function Features() {
       />
 
       <FeatureRow
-        id="passes"
+        id="qr-code"
         icon={QrCode}
-        eyebrow="Guest passes"
-        title="A QR pass for every guest"
-        description="Each guest gets a QR pass. Scan it at the door to check them in, and keep a clear record of who arrived."
+        eyebrow="Event QR code"
+        title="One QR code for your event's photos"
+        description="Print or share your event's QR code. Guests scan it, take a selfie and see the photos they appear in. You can switch the code off at any time."
         points={[
-          "Scan to check guests in",
-          "No printing needed - passes work from a phone screen",
-          "Available on plans that include QR guest passes",
+          "Download the code as a PNG or PDF",
+          "Switch it off whenever you like",
+          "Available on plans that include the event QR code",
         ]}
         tint="navy"
         visual={<QrPassCard className="mx-auto w-44 sm:w-52" />}
@@ -253,7 +246,7 @@ export default function Features() {
         points={[
           "Looks only inside that one event's photos",
           "Guests download the photos they like, with no account needed",
-          "Included on plans with QR guest passes and face search",
+          "Included on plans with the event QR code and face search",
         ]}
         tint="green"
         visual={<FaceSearchPhone />}

@@ -16,6 +16,8 @@ import {
   editEventSchema,
   localToday,
   type EventFormValues,
+  MAX_ADDRESS_CHARS,
+  MAX_DESCRIPTION_CHARS,
 } from "@/schemas/event.schema";
 import { useCreateEventMutation, useUpdateEventMutation } from "@/queries/useEventQueries";
 import {
@@ -126,6 +128,14 @@ export default function EventForm({ existingEvent }: EventFormProps) {
   });
 
   const eventType = watch("event_type");
+
+  // A character count, shown only once a long field gets near its limit.
+  const lengthHint = (text: string | undefined, max: number) =>
+    (text?.length ?? 0) >= max * 0.8 ? (
+      <p className={cn("mt-1 text-right text-xs tabular-nums", (text?.length ?? 0) > max ? "text-rose-600" : "text-slate-400")}>
+        {text?.length} / {max}
+      </p>
+    ) : null;
 
   // New events may only start as Draft or Published; existing ones follow the
   // same transitions the server enforces.
@@ -466,6 +476,7 @@ export default function EventForm({ existingEvent }: EventFormProps) {
                 placeholder="Street, city, state"
                 {...register("address")}
               />
+              {lengthHint(watch("address"), MAX_ADDRESS_CHARS)}
               <FormError message={errors.address?.message} />
             </div>
           </>,
@@ -486,6 +497,7 @@ export default function EventForm({ existingEvent }: EventFormProps) {
                 placeholder="Tell guests a little about this event"
                 {...register("description")}
               />
+              {lengthHint(watch("description"), MAX_DESCRIPTION_CHARS)}
               <FormError message={errors.description?.message} />
             </div>
 

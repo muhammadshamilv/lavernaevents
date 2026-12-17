@@ -109,13 +109,6 @@ export default function UsageOverview() {
           limit={usage.template_limit}
           remaining={usage.template_remaining}
         />
-        <QuotaBar
-          label="Voice calls"
-          used={usage.voice_calls_used}
-          limit={usage.voice_call_limit}
-          remaining={usage.voice_calls_remaining}
-          topup={usage.voice_calls_topup}
-        />
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-4">

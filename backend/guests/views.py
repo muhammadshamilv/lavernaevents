@@ -37,6 +37,7 @@ GUEST_ERROR_STATUS_MAP = {
     "no_active_plan": status.HTTP_402_PAYMENT_REQUIRED,
     "duplicate_guest": status.HTTP_409_CONFLICT,
     "file_too_large": status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+    "invalid_csv": status.HTTP_400_BAD_REQUEST,
 }
 
 CATEGORY_ERROR_STATUS_MAP = {
@@ -370,6 +371,7 @@ class GuestContactImportView(APIView):
             return event_not_found()
 
         serializer = ContactImportRequestSerializer(data=request.data)
+        serializer.limit_categories_to(event)
 
         if not serializer.is_valid():
             return validation_failed("Contact import failed.", serializer.errors)
@@ -379,9 +381,10 @@ class GuestContactImportView(APIView):
             category = row.get("category")
 
             if category is not None and category.event_id != event.id:
+                # Never echo the name: it could be another organizer's (F-05).
                 return validation_failed(
                     "Contact import failed.",
-                    {"guests": [f"Category '{category.name}' does not belong to this event."]},
+                    {"guests": ["A chosen category is not valid for this event."]},
                 )
 
         result = bulk_import_guests(

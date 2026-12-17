@@ -12,13 +12,21 @@ class ActiveFilledTemplatePreviewView(APIView):
     confirmed text drawn on the template, exactly as guests will receive
     it (with a sample guest name).
 
-    Returns data: null when no template is currently selected.
+    Returns data: null when no template is currently selected (for
+    ?event=<id>, or the most recent one without it).
     """
 
     permission_classes = [IsAuthenticated, IsOrganizer]
 
     def get(self, request):
-        active = get_active_filled_template(request.user)
+        from .views import event_param
+
+        event_id, error = event_param(request)
+
+        if error is not None:
+            return error
+
+        active = get_active_filled_template(request.user, event_id)
 
         if active is None:
             return Response(

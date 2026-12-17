@@ -21,7 +21,7 @@ export interface InvitationPublicDetails {
   accent_color: string;
   response_status: GuestResponseStatus;
   /** The reason this guest gave for not coming ("" if none). */
-  decline_reason?: string;
+  decline_reason: string;
   already_responded: boolean;
   /** False once the organizer cancelled or completed the event, or the
    *  answer window closed (the day after the event date). */
@@ -51,5 +51,5 @@ export interface ContactOptOutResult {
 
 export interface SubmitResponseResult {
   response_status: GuestResponseStatus;
-  decline_reason?: string;
+  decline_reason: string;
 }

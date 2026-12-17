@@ -6,6 +6,8 @@ export interface EventQRCode {
   is_active: boolean;
   png_download_url: string;
   pdf_download_url: string;
+  /** false: only switching the code off is possible; guests cannot open it. */
+  plan_includes_qr: boolean;
 }
 
 /** Public, guest-facing - what /scan/:token loads before the selfie step.
@@ -15,6 +17,8 @@ export interface ScannedEvent {
   name: string;
   event_date: string;
   cover_image: string | null;
+  /** false once the event's face data has passed its retention period. */
+  face_search_open: boolean;
 }
 
 /** A matched photo or video as an anonymous guest sees it. Not the organizer's

@@ -2,10 +2,8 @@ import { useEffect } from "react";
 
 const FONT_LINK_ID = "laverna-invitation-fonts";
 
-const FONT_HREF =
-  "https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700" +
-  "&family=Great+Vibes&family=Montserrat:wght@400;500;600;700" +
-  "&family=Playfair+Display:wght@400;600;700&display=swap";
+// Served from public/fonts (see fonts.css there): no request leaves this site.
+const FONT_HREF = "/fonts/fonts.css";
 
 /**
  * Loads the invitation fonts (the same families the server uses to draw the

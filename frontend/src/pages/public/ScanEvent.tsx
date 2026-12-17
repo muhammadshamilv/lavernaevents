@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Camera, CalendarDays, Download, ImageOff, Lock, Plus, RotateCcw, ScanFace, Sparkles, Sun, WifiOff } from "lucide-react";
 import Logo from "@/components/brand/Logo";
@@ -9,6 +9,8 @@ import { useScannedEvent, useSelfieMatchMutation } from "@/queries/useQRCodeQuer
 import { getGuestMediaDownloadHref } from "@/api/qrcode.api";
 import { resolveMediaUrl } from "@/lib/media";
 import { resizeImageForUpload } from "@/lib/resizeImage";
+import { TOKEN_SHAPE } from "@/lib/linkToken";
+import { useNoIndex } from "@/hooks/useNoIndex";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { formatEventDate } from "@/lib/eventDisplay";
 import type { GuestMatchedMedia } from "@/types/qrcode.types";
@@ -31,6 +33,38 @@ function describeMedia(items: GuestMatchedMedia[]): string {
 
 function isNotFound(error: unknown): boolean {
   return (error as { response?: { status?: number } } | null)?.response?.status === 404;
+}
+
+/** A friendly message for a failed selfie search. */
+function selfieErrorMessage(error: unknown): string {
+  switch ((error as { response?: { status?: number } } | null)?.response?.status) {
+    case 404:
+      return "This QR code is no longer active. Please ask the event organizer.";
+    case 410:
+      return "Photo search for this event has ended.";
+    case 413:
+      return "That photo is too large. Please take a new selfie with your phone camera.";
+    case 503:
+      return "Photo search is temporarily unavailable. Please try again in a few minutes.";
+    default:
+      return getApiErrorMessage(error, "Couldn't process that selfie. Please try again.");
+  }
+}
+
+/** Shown instead of the camera once the event's face data is gone. */
+function SearchClosed() {
+  return (
+    <div className="p-6 text-center sm:p-8">
+      <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+        <ImageOff className="h-7 w-7" />
+      </span>
+      <h2 className="mt-4 text-lg font-semibold text-[var(--brand-navy)]">Photo search has ended</h2>
+      <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-500">
+        Face data is only kept for a limited time after an event, so selfie search is no longer available. Please ask the
+        event organizer for your photos.
+      </p>
+    </div>
+  );
 }
 
 /** One matched photo or video, with its download button. */
@@ -110,12 +144,14 @@ function MatchingView({ reduce }: { reduce: boolean }) {
  * login and no portal shell: a guest arriving here has no account.
  *
  * capture="user" opens the phone's camera already on the front lens, and
- * falls back to a plain file picker on desktop. The photo is shrunk in the
- * browser before upload (selfies are 4-12 MB) so matching is quick on
- * mobile data.
+ * falls back to a plain file picker on desktop. The photo is shrunk and
+ * re-encoded in the browser before upload (which drops its EXIF data), so
+ * matching is quick on mobile data.
  */
 export default function ScanEvent() {
-  const { token } = useParams<{ token: string }>();
+  useNoIndex();
+  const { token: linkToken } = useParams<{ token: string }>();
+  const token = linkToken && TOKEN_SHAPE.test(linkToken) ? linkToken : undefined;
   const reduce = !!useReducedMotion();
   const fileInputRef = useRef<HTMLInputElement>(null);
   // true while the guest is adding one more selfie to the ones already used
@@ -134,6 +170,9 @@ export default function ScanEvent() {
   const [matchedMedia, setMatchedMedia] = useState<GuestMatchedMedia[]>([]);
   const [selfieError, setSelfieError] = useState<string | null>(null);
   const [selfies, setSelfies] = useState<File[]>([]);
+  const [consent, setConsent] = useState(false);
+  // The server said the search has ended while the page was open.
+  const [endedNow, setEndedNow] = useState(false);
 
   // Preview of the selfie(s) in use, shown as small avatars on the results.
   const selfiePreviews = useMemo(() => selfies.map((file) => URL.createObjectURL(file)), [selfies]);
@@ -149,7 +188,7 @@ export default function ScanEvent() {
     // Clear the input so choosing the same file again (retake) still fires.
     input.value = "";
 
-    if (!original || !token || step === "matching") return;
+    if (!original || !token || !consent || step === "matching") return;
 
     const adding = addingRef.current && selfies.length > 0 && selfies.length < MAX_SELFIES;
     const previous = adding ? selfies : [];
@@ -157,7 +196,14 @@ export default function ScanEvent() {
     setSelfieError(null);
     setStep("matching");
 
-    const file = await resizeImageForUpload(original);
+    let file: File;
+    try {
+      file = await resizeImageForUpload(original);
+    } catch {
+      setSelfieError("We couldn't read that photo. Please take a new selfie with your camera.");
+      setStep(adding ? "results" : "intro");
+      return;
+    }
     const next = [...previous, file];
 
     selfieMutation.mutate(next, {
@@ -167,7 +213,8 @@ export default function ScanEvent() {
         setStep("results");
       },
       onError: (error) => {
-        setSelfieError(getApiErrorMessage(error, "Couldn't process that selfie. Please try again."));
+        setSelfieError(selfieErrorMessage(error));
+        if ((error as { response?: { status?: number } } | null)?.response?.status === 410) setEndedNow(true);
         // A failed extra selfie keeps the results the guest already has.
         setStep(adding ? "results" : "intro");
       },
@@ -195,7 +242,7 @@ export default function ScanEvent() {
   if (eventError || !event) {
     // 404 = switched off or wrong link; anything else (no signal, server
     // asleep) is temporary and must not tell the guest the code is dead.
-    const inactive = isNotFound(eventErrorObject);
+    const inactive = !token || isNotFound(eventErrorObject);
 
     return (
       <div className="gradient-mesh-subtle flex min-h-dvh flex-col items-center justify-center px-5 text-center">
@@ -220,6 +267,7 @@ export default function ScanEvent() {
     );
   }
 
+  const searchClosed = endedNow || event.face_search_open === false;
   const coverUrl = resolveMediaUrl(event.cover_image);
   const sureMedia = matchedMedia.filter((media) => media.match_confidence !== "possible");
   const possibleMedia = matchedMedia.filter((media) => media.match_confidence === "possible");
@@ -262,7 +310,9 @@ export default function ScanEvent() {
               </div>
             )}
 
-            {step === "intro" && (
+            {step === "intro" && searchClosed && <SearchClosed />}
+
+            {step === "intro" && !searchClosed && (
               <div className="p-5 text-center sm:p-8">
                 <div className="relative mx-auto h-20 w-20">
                   {!reduce && <span aria-hidden="true" className="absolute inset-0 animate-ping rounded-full bg-[var(--brand-pink)]/15" />}
@@ -298,12 +348,36 @@ export default function ScanEvent() {
                   className="hidden"
                   onChange={(changeEvent) => void handleFileChange(changeEvent.target)}
                 />
-                <Button type="button" size="lg" className="mt-6 w-full sm:mx-auto sm:w-auto sm:min-w-64" onClick={() => openCamera(false)}>
+                <div className="mx-auto mt-5 max-w-md rounded-xl bg-slate-50 p-4 text-left text-xs leading-relaxed text-slate-600">
+                  <p className="font-semibold text-[var(--brand-navy)]">Before you search</p>
+                  <p className="mt-1">
+                    Your selfie is used only to find your photos in this event's gallery. It is compared with the faces in
+                    this event's photos and is not saved.{" "}
+                    <Link to="/privacy" target="_blank" className="font-semibold text-[var(--brand-pink)] underline underline-offset-2">
+                      Privacy Policy
+                    </Link>
+                  </p>
+                  <label className="mt-3 flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={consent}
+                      onChange={(changeEvent) => setConsent(changeEvent.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand-pink)]"
+                    />
+                    <span>I agree to my selfie being used this way, and I am searching for my own photos.</span>
+                  </label>
+                </div>
+
+                <Button
+                  type="button"
+                  size="lg"
+                  className="mt-4 w-full sm:mx-auto sm:w-auto sm:min-w-64"
+                  onClick={() => openCamera(false)}
+                  disabled={!consent}
+                >
                   <Camera className="h-4 w-4" />
                   {selfieError ? "Try again" : "Take a selfie"}
                 </Button>
-
-                <p className="mt-4 text-xs text-slate-400">Your selfie is only used to find matching photos. It is not saved.</p>
               </div>
             )}
 
@@ -385,7 +459,7 @@ export default function ScanEvent() {
                   </>
                 )}
 
-                {selfies.length > 0 && selfies.length < MAX_SELFIES && (
+                {!searchClosed && selfies.length > 0 && selfies.length < MAX_SELFIES && (
                   <div className="mt-8 rounded-2xl border border-dashed border-slate-300 bg-white/70 p-4 text-center">
                     <p className="text-sm font-medium text-slate-700">Missing some photos of you?</p>
                     <p className="mt-1 text-xs text-slate-500">Add a selfie from a slightly different angle to find more.</p>

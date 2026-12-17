@@ -2,13 +2,13 @@ import { RotateCcw } from "lucide-react";
 import LegalPage, { type LegalSection } from "@/components/public/LegalPage";
 import { siteConfig } from "@/lib/siteConfig";
 
-const { name, contact } = siteConfig;
+const { name, contact, legal } = siteConfig;
 
 const SECTIONS: LegalSection[] = [
   {
     title: "What you buy",
     paragraphs: [
-      `${name} sells digital services only: membership plans and topup packs (extra invitations or voice calls). They are delivered online and activated on your account as soon as the payment is confirmed. Nothing is shipped.`,
+      `${name} sells digital services only: membership plans and topup packs (extra invitations). They are delivered online and activated on your account as soon as the payment is confirmed. Nothing is shipped.`,
     ],
   },
   {
@@ -72,7 +72,7 @@ export default function Refunds() {
       icon={RotateCcw}
       title="Refunds & Cancellations"
       intro="What happens if you want to cancel, or a payment goes wrong."
-      updated="13 October 2026"
+      updated={legal.updated}
       sections={SECTIONS}
     />
   );

@@ -50,6 +50,12 @@ export const authStore = {
     writeHint(user !== null);
     emitChange();
   },
+  /** Show the signed-out state without remembering it: used when the server
+   * could not be asked, so the next page load asks again. */
+  setUserUnknown() {
+    state = { ...state, user: null };
+    emitChange();
+  },
   hasSessionHint(): boolean {
     return readHint();
   },

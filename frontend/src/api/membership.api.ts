@@ -16,13 +16,6 @@ export async function getPlans(): Promise<MembershipPlan[]> {
   return data.data;
 }
 
-export async function getPlanBySlug(slug: string): Promise<MembershipPlan> {
-  const { data } = await apiClient.get<ApiResponse<MembershipPlan>>(
-    `/memberships/plans/${slug}/`
-  );
-  return data.data;
-}
-
 export async function getMySubscription(): Promise<Subscription | null> {
   const { data } = await apiClient.get<ApiResponse<Subscription | null>>(
     "/memberships/my-subscription/"

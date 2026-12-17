@@ -12,6 +12,7 @@ import {
   updateProfile,
   verifyMobile,
 } from "@/api/auth.api";
+import { isSessionGone } from "@/api/client";
 import { authStore } from "@/stores/auth.store";
 import type {
   ChangePasswordPayload,
@@ -55,10 +56,14 @@ export function useCurrentUser() {
       authStore.setUser(query.data);
       authStore.setChecking(false);
     } else if (query.isError) {
-      authStore.setUser(null);
+      // Only a real "no session" answer is remembered. A server error or a
+      // cold start must not hide a session that is still valid, and a failed
+      // refetch keeps the person already signed in.
+      if (isSessionGone(query.error)) authStore.setUser(null);
+      else if (!query.data) authStore.setUserUnknown();
       authStore.setChecking(false);
     }
-  }, [mayHaveSession, query.isSuccess, query.isError, query.data]);
+  }, [mayHaveSession, query.isSuccess, query.isError, query.data, query.error]);
 
   return query;
 }

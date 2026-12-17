@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import Max
-from memberships.utils import LimitExceededError, check_guest_limit
+from memberships.utils import LimitExceededError, check_guest_limit, get_effective_plan
 
 from .models import Guest, GuestCategory
 from .phone import INVALID_MOBILE_MESSAGE, is_valid_guest_mobile, normalize_guest_mobile
@@ -191,6 +191,18 @@ def import_guests_from_csv(event, organizer, csv_file, category: GuestCategory |
 
     reader = csv.DictReader(io.StringIO(decoded))
 
+    try:
+        return _import_csv_rows(event, organizer, reader, category)
+    except csv.Error:
+        # e.g. a cell over the csv module's field size limit, or a stray
+        # NUL byte: a bad file, not a server error (F-08). Nothing is kept.
+        raise GuestError(
+            "Could not read the CSV file: it is not a valid CSV. Nothing was imported.",
+            code="invalid_csv",
+        )
+
+
+def _import_csv_rows(event, organizer, reader, category) -> dict:
     header_map: dict[str, str] = {}
 
     for header in reader.fieldnames or []:
@@ -218,6 +230,7 @@ def import_guests_from_csv(event, organizer, csv_file, category: GuestCategory |
     with transaction.atomic():
         locked_organizer = _lock_organizer(organizer)
         current_count = get_event_guest_count(event)
+        plan = get_effective_plan(locked_organizer)  # once, not per row (F-04)
 
         for row_number, row in enumerate(reader, start=2):
             data = {
@@ -250,7 +263,7 @@ def import_guests_from_csv(event, organizer, csv_file, category: GuestCategory |
                 continue
 
             try:
-                check_guest_limit(locked_organizer, current_count)
+                check_guest_limit(locked_organizer, current_count, plan=plan)
 
             except LimitExceededError as error:
                 skipped.append({"row": row_number, "reason": error.message})
@@ -310,6 +323,8 @@ def export_guests_to_csv(event) -> str:
             "notes",
             "invitation_status",
             "response_status",
+            "decline_reason",
+            "responded_at",
         ]
     )
 
@@ -326,6 +341,8 @@ def export_guests_to_csv(event) -> str:
                 _csv_safe(guest.notes),
                 guest.invitation_status,
                 guest.response_status,
+                _csv_safe(guest.decline_reason),
+                guest.responded_at.isoformat() if guest.responded_at else "",
             ]
         )
 
@@ -448,6 +465,7 @@ def bulk_import_guests(event, organizer, rows: list[dict]) -> dict:
     with transaction.atomic():
         locked_organizer = _lock_organizer(organizer)
         current_count = get_event_guest_count(event)
+        plan = get_effective_plan(locked_organizer)  # once, not per row (F-04)
 
         for index, row in enumerate(rows):
             number = row["mobile_number"]
@@ -462,7 +480,7 @@ def bulk_import_guests(event, organizer, rows: list[dict]) -> dict:
                 continue
 
             try:
-                check_guest_limit(locked_organizer, current_count)
+                check_guest_limit(locked_organizer, current_count, plan=plan)
 
             except LimitExceededError as error:
                 skipped.append({"row": index + 1, "reason": error.message})

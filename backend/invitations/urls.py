@@ -2,6 +2,7 @@ from django.urls import path
 
 from .preview_views import ActiveFilledTemplatePreviewView
 from .views import (
+    ActiveFilledTemplateListView,
     ActiveFilledTemplateView,
     CustomTemplateDeleteView,
     CustomTemplateUploadView,
@@ -44,6 +45,11 @@ urlpatterns = [
         "invitation-templates/active/",
         ActiveFilledTemplateView.as_view(),
         name="active-filled-template",
+    ),
+    path(
+        "invitation-templates/active/list/",
+        ActiveFilledTemplateListView.as_view(),
+        name="active-filled-template-list",
     ),
     path(
         "invitation-templates/active/preview/",

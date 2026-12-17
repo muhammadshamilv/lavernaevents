@@ -40,14 +40,6 @@ export async function getGuests(
   return { guests: data.data, pagination: data.pagination };
 }
 
-export async function getGuestById(eventId: number, guestId: number): Promise<Guest> {
-  const { data } = await apiClient.get<ApiResponse<Guest>>(
-    `/events/${eventId}/guests/${guestId}/`
-  );
-
-  return data.data;
-}
-
 export async function createGuest(
   eventId: number,
   payload: CreateGuestPayload

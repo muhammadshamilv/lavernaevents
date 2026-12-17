@@ -42,7 +42,6 @@ const CHANNEL_OPTIONS: { value: InvitationChannelKey; label: string }[] = [
   { value: "WHATSAPP", label: "WhatsApp" },
   { value: "EMAIL", label: "Email" },
   { value: "SMS", label: "SMS" },
-  { value: "VOICE_CALL", label: "Voice Call" },
 ];
 
 function TopupFormDialog({ pool, onClose }: { pool: PlatformChannelPool; onClose: () => void }) {
@@ -126,7 +125,7 @@ function TopupFormDialog({ pool, onClose }: { pool: PlatformChannelPool; onClose
 
         <div className="space-y-1.5">
           <Label htmlFor="note">Note (optional)</Label>
-          <Input id="note" placeholder="e.g. Monthly SMS or voice credit top-up" hasError={!!errors.note} {...register("note")} />
+          <Input id="note" placeholder="e.g. Monthly SMS credit top-up" hasError={!!errors.note} {...register("note")} />
           <FormError message={errors.note?.message} />
         </div>
 

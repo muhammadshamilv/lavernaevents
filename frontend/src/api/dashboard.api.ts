@@ -3,15 +3,7 @@ import type { ApiResponse } from "@/types/api.types";
 import type {
   EventDashboardStats,
   OrganizerInvitationOverview,
-  OrganizerOverview,
 } from "@/types/dashboard.types";
-
-export async function getOrganizerOverview(): Promise<OrganizerOverview> {
-  const response = await apiClient.get<ApiResponse<OrganizerOverview>>(
-    "/dashboard/overview/"
-  );
-  return response.data.data;
-}
 
 export async function getEventDashboardStats(eventId: number): Promise<EventDashboardStats> {
   const response = await apiClient.get<ApiResponse<EventDashboardStats>>(

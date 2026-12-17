@@ -48,10 +48,6 @@ export const EVENT_STATUS_TRANSITIONS: Record<EventStatus, EventStatus[]> = {
   CANCELLED: ["DRAFT", "PUBLISHED"],
 };
 
-export function eventStatusLabel(status: EventStatus): string {
-  return EVENT_STATUS_OPTIONS.find((option) => option.value === status)?.label ?? status;
-}
-
 // Cover image limits - mirrors the backend validators (5 MB, jpg/png/webp).
 export const EVENT_COVER_MAX_MB = 5;
 export const EVENT_COVER_TYPES = ["image/jpeg", "image/png", "image/webp"];

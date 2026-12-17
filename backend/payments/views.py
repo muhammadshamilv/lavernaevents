@@ -40,6 +40,7 @@ PAYMENT_ERROR_STATUS_MAP = {
     "payment_in_progress": status.HTTP_409_CONFLICT,
     "no_active_subscription": status.HTTP_409_CONFLICT,
     "topup_not_needed": status.HTTP_409_CONFLICT,
+    "voice_unavailable": status.HTTP_409_CONFLICT,
     "voice_not_available": status.HTTP_409_CONFLICT,
     "organizer_only": status.HTTP_403_FORBIDDEN,
     "mobile_not_verified": status.HTTP_403_FORBIDDEN,

@@ -11,7 +11,7 @@ interface ContactItem {
 }
 
 export default function Contact() {
-  const { contact } = siteConfig;
+  const { contact, legal } = siteConfig;
 
   // Details come from siteConfig (the VITE_CONTACT_* variables), the same
   // source the footer uses, so the two never disagree. Anything not set is
@@ -67,6 +67,13 @@ export default function Contact() {
               </Card>
             ))}
           </div>
+
+          {legal.entityName && (
+            <p className="mt-6 text-sm text-slate-500">
+              {siteConfig.name} is operated by {legal.entityName}
+              {legal.address ? `, ${legal.address}` : ""}.
+            </p>
+          )}
 
           <p className="mt-10 rounded-2xl bg-white/70 px-5 py-4 text-sm leading-relaxed text-slate-500 ring-1 ring-slate-100">
             See also our{" "}

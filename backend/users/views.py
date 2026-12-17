@@ -177,7 +177,9 @@ class UserLoginView(APIView):
             {
                 "success": True,
                 "message": "Login successful.",
-                "data": {"user": serializer.validated_data["user"]},
+                # The same user shape as /auth/me/, including profile_image,
+                # so the avatar shows straight after login (W7 F7).
+                "data": {"user": _user_payload(serializer.user, request)},
             },
             status=status.HTTP_200_OK,
         )

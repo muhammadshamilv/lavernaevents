@@ -19,29 +19,6 @@ export interface TeamMember {
     };
   }
   
-  export const TEAM: TeamMember[] = [
-    {
-      name: "Team Member One",
-      role: "Founder & Event Lead",
-      bio: "Plans every detail so hosts can enjoy their own celebration. Add a short line about this person here.",
-      links: { email: "hello@example.com" },
-    },
-    {
-      name: "Team Member Two",
-      role: "Design & Invitations",
-      bio: "Turns ideas into invitations people want to keep. Add a short line about this person here.",
-      links: { instagram: "https://instagram.com/" },
-    },
-    {
-      name: "Team Member Three",
-      role: "Guest Experience",
-      bio: "Makes sure every guest feels welcome from the first message. Add a short line about this person here.",
-      links: { linkedin: "https://linkedin.com/" },
-    },
-    {
-      name: "Team Member Four",
-      role: "Tech & Support",
-      bio: "Keeps everything running smoothly and answers your questions fast. Add a short line about this person here.",
-      links: { phone: "+910000000000" },
-    },
-  ];
+  // Empty on purpose: the "Our team" section is hidden until real people are
+  // added here. Do not add placeholder names.
+  export const TEAM: TeamMember[] = [];

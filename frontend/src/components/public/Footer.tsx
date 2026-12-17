@@ -205,7 +205,9 @@ function Footer() {
               </Link>
             ))}
           </nav>
-          <p>© {new Date().getFullYear()} LavernaEvents. All rights reserved.</p>
+          <p>
+            © {new Date().getFullYear()} LavernaEvents{siteConfig.legal.entityName ? `, operated by ${siteConfig.legal.entityName}` : ""}. All rights reserved.
+          </p>
         </div>
       </div>
     </footer>

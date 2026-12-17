@@ -108,7 +108,6 @@ function PackFormDialog({ pack, onClose }: { pack: AdminTopupPack | null; onClos
           <Label htmlFor="kind">Kind</Label>
           <Select id="kind" {...register("kind")}>
             <option value="INVITATIONS">Invitations</option>
-            <option value="VOICE_CALLS">Voice Calls</option>
           </Select>
         </div>
 
@@ -177,7 +176,7 @@ export default function TopupPacks() {
         eyebrow="Admin"
         icon={Package}
         title="Topup Packs"
-        description="Fixed packs organizers can buy to raise their own invitation or voice-call quota."
+        description="Fixed packs organizers can buy to raise their own invitation quota."
         actions={
           <Button onClick={() => setFormPack("new")}>
             <Plus className="h-4 w-4" />
@@ -203,7 +202,7 @@ export default function TopupPacks() {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h3 className="truncate font-bold text-[var(--brand-navy)]">{pack.name}</h3>
-                  <p className="text-xs text-slate-400">{pack.kind === "INVITATIONS" ? "Invitations" : "Voice Calls"}</p>
+                  <p className="text-xs text-slate-400">{pack.kind === "INVITATIONS" ? "Invitations" : "Voice (switched off)"}</p>
                 </div>
                 {pack.is_active ? (
                   <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Active</span>
@@ -214,7 +213,7 @@ export default function TopupPacks() {
 
               <p className="mt-3 text-3xl font-bold tracking-tight text-[var(--brand-navy)]">₹{pack.price}</p>
               <p className="text-sm text-slate-500">
-                {pack.quantity.toLocaleString()} {pack.kind === "INVITATIONS" ? "invitations" : "voice calls"}
+                {pack.quantity.toLocaleString()} {pack.kind === "INVITATIONS" ? "invitations" : "calls"}
               </p>
 
               <div className="mt-4 flex gap-2 border-t border-slate-100 pt-4">

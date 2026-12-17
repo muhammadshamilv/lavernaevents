@@ -6,6 +6,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
 from events.models import Event
 from gallery.models import GalleryMedia
+from gallery.retention import face_search_closed, retention_days
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -21,6 +22,7 @@ from .serializers import (
     SelfieUploadSerializer,
 )
 from .services import (
+    MAX_SELFIE_REQUEST_BYTES,
     MAX_SELFIES,
     QRCodeError,
     ensure_qr_code_allowed,
@@ -31,6 +33,7 @@ from .services import (
     resolve_active_qr_code,
     set_qr_code_active,
 )
+from .uploads import InMemoryOnlyUploadHandler
 
 QR_ERROR_STATUS_MAP = {
     "no_active_plan": status.HTTP_402_PAYMENT_REQUIRED,
@@ -52,36 +55,46 @@ def _error_response(error: QRCodeError, field: str) -> Response:
 
 class _OrganizerQRCodeBase(APIView):
     """Shared by the organizer-only views: the event must be the
-    organizer's own (anyone else's id answers 404) and the plan must
-    include QR codes."""
+    organizer's own (anyone else's id answers 404) and, unless
+    require_plan=False, the plan must include QR codes."""
 
     permission_classes = [IsAuthenticated, IsOrganizer]
 
-    def load(self, request, event_pk):
+    def load(self, request, event_pk, require_plan=True):
         event = get_object_or_404(Event, pk=event_pk, organizer=request.user)
-        ensure_qr_code_allowed(request.user)
+        if require_plan:
+            ensure_qr_code_allowed(request.user)
         return event, get_or_create_event_qr_code(event)
+
+
+def _plan_includes_qr(user) -> bool:
+    try:
+        ensure_qr_code_allowed(user)
+    except QRCodeError:
+        return False
+    return True
 
 
 class EventQRCodeView(_OrganizerQRCodeBase):
     """Organizer-only: view this event's QR code (GET) or switch it on/off
-    (PATCH {"is_active": bool}). Created on first access."""
+    (PATCH {"is_active": bool}). Created on first access.
+
+    Phase 4 (S-8 / F-02): viewing and switching OFF work without a plan,
+    so an organizer can always take a printed code out of service.
+    Switching on and the PNG/PDF downloads still need the plan.
+    data.plan_includes_qr tells the page which of these to offer."""
 
     def _payload(self, request, qr_code, message):
+        data = dict(EventQRCodeSerializer(qr_code, context={"request": request}).data)
+        data["plan_includes_qr"] = _plan_includes_qr(request.user)
+
         return Response(
-            {
-                "success": True,
-                "message": message,
-                "data": EventQRCodeSerializer(qr_code, context={"request": request}).data,
-            },
+            {"success": True, "message": message, "data": data},
             status=status.HTTP_200_OK,
         )
 
     def get(self, request, event_pk):
-        try:
-            _, qr_code = self.load(request, event_pk)
-        except QRCodeError as error:
-            return _error_response(error, "qr_code")
+        _, qr_code = self.load(request, event_pk, require_plan=False)
 
         return self._payload(request, qr_code, "QR code retrieved successfully.")
 
@@ -94,12 +107,14 @@ class EventQRCodeView(_OrganizerQRCodeBase):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        turning_on = serializer.validated_data["is_active"]
+
         try:
-            _, qr_code = self.load(request, event_pk)
+            _, qr_code = self.load(request, event_pk, require_plan=turning_on)
         except QRCodeError as error:
             return _error_response(error, "qr_code")
 
-        qr_code = set_qr_code_active(qr_code, serializer.validated_data["is_active"])
+        qr_code = set_qr_code_active(qr_code, turning_on)
 
         return self._payload(
             request,
@@ -157,15 +172,59 @@ class ScannedEventView(APIView):
         )
 
 
+def _selfie_refusal(message, field, http_status):
+    return Response(
+        {"success": False, "message": message, "errors": {field: [message]}},
+        status=http_status,
+    )
+
+
 class GuestSelfieMatchView(APIView):
     """Public, no login: the guest uploads a selfie and gets back every
-    gallery photo containing their face (synchronous, one request)."""
+    gallery photo containing their face (synchronous, one request).
+
+    Phase 4: the request must carry consent=true (the guest ticked the
+    notice on the scan page); the search is closed (410) once the event's
+    face data has passed its retention window; selfies are kept in memory
+    only, never in a temporary file (uploads.py)."""
 
     permission_classes = [AllowAny]
     parser_classes = [MultiPartParser, FormParser]
 
+    def initialize_request(self, request, *args, **kwargs):
+        # Before anything reads the body: memory-only upload handling.
+        request.upload_handlers = [InMemoryOnlyUploadHandler(request)]
+        return super().initialize_request(request, *args, **kwargs)
+
     def post(self, request, token):
+        try:
+            content_length = int(request.META.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            content_length = 0
+
+        if content_length > MAX_SELFIE_REQUEST_BYTES:
+            return _selfie_refusal(
+                "Those photos are too large. Please take a new selfie with your phone camera.",
+                "selfie",
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
         qr_code = resolve_active_qr_code(token)
+
+        if face_search_closed(qr_code.event):
+            return _selfie_refusal(
+                "Photo search for this event has ended. Face data is deleted "
+                f"{retention_days()} days after the event.",
+                "event",
+                status.HTTP_410_GONE,
+            )
+
+        if str(request.data.get("consent", "")).strip().lower() != "true":
+            return _selfie_refusal(
+                "Please confirm that you agree to your selfie being used to search this event's photos.",
+                "consent",
+                status.HTTP_400_BAD_REQUEST,
+            )
 
         # One selfie, or up to MAX_SELFIES of the same guest (field "selfie"
         # repeated). Every one is checked like a single upload would be.

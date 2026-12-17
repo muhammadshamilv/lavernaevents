@@ -198,11 +198,11 @@ class TemplateCustomField(TimeStampedModel):
 
 
 class ActiveFilledTemplate(TimeStampedModel):
-    """The ONE template an organizer has currently selected and filled in,
-    ready to send to guests.
+    """The template an organizer has selected and filled in for ONE event,
+    ready to send to that event's guests.
 
-    Phase 20. One row per organizer (OneToOneField), globally - NOT per
-    event. The organizer selects a template on the Templates page, picks
+    Phase 4 (F5-B): one row per (organizer, event). Before that (Phase 20)
+    it was one row per organizer, globally. The organizer selects a template on the Templates page, picks
     which event it's for (so standard fields can auto-fill from that
     Event), fills in/overrides the standard fields and any custom fields,
     and confirms - this row is created/updated at that point.
@@ -224,10 +224,12 @@ class ActiveFilledTemplate(TimeStampedModel):
     "groom_name": "Rohit"}).
     """
 
-    organizer = models.OneToOneField(
+    # Phase 4 (F5-B): one row per (organizer, event), not per organizer, so
+    # each event keeps its own filled template. See Meta.constraints.
+    organizer = models.ForeignKey(
         "users.User",
         on_delete=models.CASCADE,
-        related_name="active_filled_template",
+        related_name="active_templates",
     )
 
     template = models.ForeignKey(
@@ -259,6 +261,12 @@ class ActiveFilledTemplate(TimeStampedModel):
 
     class Meta:
         db_table = "active_filled_templates"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organizer", "event"],
+                name="active_tpl_org_event_uniq",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.organizer.mobile_number}'s active template: {self.template.name}"

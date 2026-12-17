@@ -1,0 +1,16 @@
+# Cloudflare Pages response headers for the website files.
+# Same set as the nginx snippet in docs/11_DEPLOYMENT_NOTES.md (section 5);
+# keep the two in step. CSP is Report-Only: it reports, it does not block.
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(self), microphone=(), geolocation=()
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+
+# Guest links are private: keep them out of search results.
+/respond/*
+  X-Robots-Tag: noindex, nofollow
+/scan/*
+  X-Robots-Tag: noindex, nofollow

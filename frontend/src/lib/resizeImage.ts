@@ -1,56 +1,71 @@
-/**
- * Shrinks a photo to at most `maxEdge` px on its long edge and re-encodes it
- * as JPEG, before it is uploaded.
- *
- * A phone selfie is typically 4-12 MB; on mobile data that is a long wait
- * and the server would only shrink it again before looking for a face.
- * `imageOrientation: "from-image"` makes the browser apply the camera's
- * rotation flag, so a portrait selfie is not uploaded lying on its side.
- *
- * Any problem (old browser, odd format) falls back to the original file -
- * the server accepts and handles full-size photos too.
- */
-export async function resizeImageForUpload(
-    file: File,
-    maxEdge = 1280,
-    quality = 0.88
-  ): Promise<File> {
+/** Longest edge of an uploaded selfie. */
+export const SELFIE_UPLOAD_MAX_EDGE = 1600;
+
+interface DecodedImage {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  close: () => void;
+}
+
+/** Decode a photo upright (the camera's rotation flag applied). */
+async function decodeImage(file: File): Promise<DecodedImage> {
+  if (typeof createImageBitmap === "function") {
     try {
-      if (typeof createImageBitmap !== "function") return file;
-  
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
-  
-      // Already small enough: no point re-encoding (and losing quality).
-      if (scale === 1 && file.size <= 1.5 * 1024 * 1024) {
-        bitmap.close();
-        return file;
-      }
-  
-      const width = Math.max(1, Math.round(bitmap.width * scale));
-      const height = Math.max(1, Math.round(bitmap.height * scale));
-  
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-  
-      const context = canvas.getContext("2d");
-      if (!context) {
-        bitmap.close();
-        return file;
-      }
-  
-      context.drawImage(bitmap, 0, 0, width, height);
-      bitmap.close();
-  
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", quality)
-      );
-  
-      if (!blob || blob.size >= file.size) return file;
-  
-      return new File([blob], "selfie.jpg", { type: "image/jpeg" });
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
     } catch {
-      return file;
+      // Older browsers: fall through to <img>, which also applies rotation.
     }
   }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return { source: image, width: image.naturalWidth, height: image.naturalHeight, close: () => {} };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Prepares a selfie before upload: at most SELFIE_UPLOAD_MAX_EDGE px on its
+ * long edge, re-encoded as JPEG. Re-encoding drops the file's EXIF data
+ * (location, device, time), so it is done even for small photos.
+ *
+ * Throws when the browser cannot read the photo; the original file is never
+ * returned, so EXIF data is never uploaded.
+ */
+export async function resizeImageForUpload(
+  file: File,
+  maxEdge = SELFIE_UPLOAD_MAX_EDGE,
+  quality = 0.9
+): Promise<File> {
+  const decoded = await decodeImage(file);
+
+  try {
+    const scale = Math.min(1, maxEdge / Math.max(decoded.width, decoded.height));
+    const width = Math.max(1, Math.round(decoded.width * scale));
+    const height = Math.max(1, Math.round(decoded.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas is not available.");
+
+    context.drawImage(decoded.source, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", quality)
+    );
+    if (!blob) throw new Error("Couldn't encode the photo.");
+
+    return new File([blob], "selfie.jpg", { type: "image/jpeg" });
+  } finally {
+    decoded.close();
+  }
+}

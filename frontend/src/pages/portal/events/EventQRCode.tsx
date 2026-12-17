@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Copy,
@@ -26,10 +26,6 @@ import { toastStore } from "@/stores/toast.store";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 
-function httpStatus(error: unknown): number | undefined {
-  return (error as { response?: { status?: number } } | null)?.response?.status;
-}
-
 /**
  * Organizer's QR code page for one event. The preview is the SAME
  * backend-generated PNG the "Download PNG" button saves, so what you see is
@@ -41,13 +37,10 @@ export default function EventQRCode() {
   const eventId = id ? Number(id) : undefined;
 
   const { data: event, isLoading: eventLoading } = useEvent(eventId);
-  const {
-    data: qrCode,
-    isLoading: qrLoading,
-    isError,
-    error: qrError,
-  } = useEventQRCode(eventId);
-  const { data: previewBlob, isError: previewError } = useEventQRCodePreview(eventId, !!qrCode);
+  const { data: qrCode, isLoading: qrLoading, isError } = useEventQRCode(eventId);
+  // Without QR codes in the plan only switching the code off is offered.
+  const inPlan = !!qrCode?.plan_includes_qr;
+  const { data: previewBlob, isError: previewError } = useEventQRCodePreview(eventId, inPlan);
 
   const downloadMutation = useDownloadEventQRCodeMutation();
   const activeMutation = useSetQRCodeActiveMutation(eventId ?? 0);
@@ -133,22 +126,6 @@ export default function EventQRCode() {
     );
   }
 
-  // A plan without QR codes (or no plan) gets a clear upgrade message,
-  // not a generic "couldn't load".
-  const status = httpStatus(qrError);
-  if (isError && (status === 402 || status === 403)) {
-    return (
-      <StateCard
-        tone="brand"
-        icon={Sparkles}
-        title="QR codes aren't in your plan"
-        message={getApiErrorMessage(qrError, "Upgrade your plan to give guests a QR code for their photos.")}
-        to="/pricing"
-        actionLabel="View plans"
-      />
-    );
-  }
-
   if (isError || !event || !qrCode) {
     return (
       <StateCard
@@ -185,95 +162,119 @@ export default function EventQRCode() {
               </span>
             </div>
 
-            <div className="gradient-mesh-subtle mt-6 flex justify-center rounded-3xl p-5 sm:p-8">
-              <div
-                className={cn(
-                  "flex aspect-square w-full max-w-[15rem] items-center justify-center rounded-2xl border border-slate-100 bg-white p-4 shadow-xl shadow-[var(--brand-navy)]/10 transition-opacity",
-                  !qrCode.is_active && "opacity-40"
-                )}
-              >
-                {previewUrl ? (
-                  <img src={previewUrl} alt="Event QR code" className="h-full w-full object-contain" />
-                ) : previewError ? (
-                  <p className="text-center text-xs text-rose-600">Couldn't load the QR code preview.</p>
-                ) : (
-                  <Skeleton className="h-full w-full" />
-                )}
+            {!inPlan && (
+              <div className="mt-6 flex items-start gap-3 rounded-2xl bg-amber-50 p-4 ring-1 ring-amber-100">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <p className="text-sm font-medium text-amber-900">QR codes aren't in your plan</p>
+                  <p className="mt-1 text-sm text-amber-800">
+                    Guests who scan this code cannot open it. You can still switch it off.
+                  </p>
+                  <Link
+                    to="/pricing"
+                    className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-[var(--brand-pink)] underline-offset-4 hover:underline"
+                  >
+                    View plans
+                  </Link>
+                </div>
               </div>
-            </div>
-
-            <p className="mt-5 text-center text-sm text-slate-500">
-              Guests scan this code to open the event's gallery, take a selfie, and download
-              every photo they appear in.
-            </p>
-
-            {!qrCode.is_active && (
-              <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-center text-xs text-amber-800">
-                Switched off: guests who scan it will see "This QR code isn't active". Printed
-                copies work again as soon as you switch it back on.
-              </p>
             )}
 
-            <div className="mt-6 grid gap-3 sm:grid-cols-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => handleDownload("png")}
-                isLoading={downloadingFormat === "png"}
-                disabled={downloadingFormat !== null}
-              >
-                <Download className="h-4 w-4" />
-                Download PNG
-              </Button>
-              <Button
-                type="button"
-                onClick={() => handleDownload("pdf")}
-                isLoading={downloadingFormat === "pdf"}
-                disabled={downloadingFormat !== null}
-              >
-                <FileText className="h-4 w-4" />
-                Download PDF
-              </Button>
-            </div>
-
-            <p className="mt-3 text-center text-xs text-slate-400">
-              Print the PDF and place it at your venue for guests to scan.
-            </p>
-
-            <div className="mt-6 rounded-2xl border border-slate-100 bg-slate-50/60 p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-                Guest link
-              </p>
-              <p className="mt-1.5 break-all text-sm text-[var(--brand-navy)]">{qrCode.scan_url}</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={handleCopyLink}>
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy link
-                </Button>
-                <a
-                  href={qrCode.scan_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={buttonVariants({ size: "sm", variant: "outline" })}
+            {inPlan && (
+              <>
+              <div className="gradient-mesh-subtle mt-6 flex justify-center rounded-3xl p-5 sm:p-8">
+                <div
+                  className={cn(
+                    "flex aspect-square w-full max-w-[15rem] items-center justify-center rounded-2xl border border-slate-100 bg-white p-4 shadow-xl shadow-[var(--brand-navy)]/10 transition-opacity",
+                    !qrCode.is_active && "opacity-40"
+                  )}
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open guest page
-                </a>
+                  {previewUrl ? (
+                    <img src={previewUrl} alt="Event QR code" className="h-full w-full object-contain" />
+                  ) : previewError ? (
+                    <p className="text-center text-xs text-rose-600">Couldn't load the QR code preview.</p>
+                  ) : (
+                    <Skeleton className="h-full w-full" />
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div className="mt-4 border-t border-slate-100 pt-4">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                onClick={handleToggleActive}
-                isLoading={activeMutation.isPending}
-              >
-                <Power className="h-4 w-4" />
-                {qrCode.is_active ? "Switch QR code off" : "Switch QR code on"}
-              </Button>
-            </div>
+              <p className="mt-5 text-center text-sm text-slate-500">
+                Guests scan this code to open the event's gallery, take a selfie, and download
+                every photo they appear in.
+              </p>
+
+              {!qrCode.is_active && (
+                <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-center text-xs text-amber-800">
+                  Switched off: guests who scan it will see "This QR code isn't active". Printed
+                  copies work again as soon as you switch it back on.
+                </p>
+              )}
+
+              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handleDownload("png")}
+                  isLoading={downloadingFormat === "png"}
+                  disabled={downloadingFormat !== null}
+                >
+                  <Download className="h-4 w-4" />
+                  Download PNG
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => handleDownload("pdf")}
+                  isLoading={downloadingFormat === "pdf"}
+                  disabled={downloadingFormat !== null}
+                >
+                  <FileText className="h-4 w-4" />
+                  Download PDF
+                </Button>
+              </div>
+
+              <p className="mt-3 text-center text-xs text-slate-400">
+                Print the PDF and place it at your venue for guests to scan.
+              </p>
+
+              <div className="mt-6 rounded-2xl border border-slate-100 bg-slate-50/60 p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                  Guest link
+                </p>
+                <p className="mt-1.5 break-all text-sm text-[var(--brand-navy)]">{qrCode.scan_url}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={handleCopyLink}>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy link
+                  </Button>
+                  <a
+                    href={qrCode.scan_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={buttonVariants({ size: "sm", variant: "outline" })}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open guest page
+                  </a>
+                </div>
+              </div>
+              </>
+            )}
+
+            {(inPlan || qrCode.is_active) && (
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={handleToggleActive}
+                  isLoading={activeMutation.isPending}
+                >
+                  <Power className="h-4 w-4" />
+                  {qrCode.is_active ? "Switch QR code off" : "Switch QR code on"}
+                </Button>
+              </div>
+            )}
           </Card>
         </motion.div>
       </div>

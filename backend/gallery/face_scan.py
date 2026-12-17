@@ -30,6 +30,8 @@ import time
 from decouple import config
 from django.db import connections, transaction
 
+from .retention import closed_event_q, face_search_closed
+
 logger = logging.getLogger(__name__)
 
 # Photos are shrunk before detection: a 12 MP phone photo is far more than
@@ -327,6 +329,8 @@ def scan_media(media_id: int) -> str | None:
                 media_type__in=scannable_media_types(),
                 face_scan_status=GalleryMedia.FaceScanStatus.PENDING,
             )
+            # Past the face-data retention window: never rebuild purged data.
+            .exclude(closed_event_q("event__"))
             .first()
         )
 
@@ -364,7 +368,7 @@ def pending_queryset(event_id: int | None = None, respect_plan: bool = True):
     queryset = GalleryMedia.objects.filter(
         media_type__in=scannable_media_types(),
         face_scan_status=GalleryMedia.FaceScanStatus.PENDING,
-    )
+    ).exclude(closed_event_q("event__"))
 
     if event_id is not None:
         queryset = queryset.filter(event_id=event_id)
@@ -511,4 +515,6 @@ def get_face_scan_summary(event) -> dict:
         "available": face_search_available(),
         "videos_supported": video_scan_available(),
         "plan_enabled": organizer_has_face_search(event.organizer),
+        # Past the face-data retention window: no scanning, no selfie search.
+        "retention_closed": face_search_closed(event),
     }

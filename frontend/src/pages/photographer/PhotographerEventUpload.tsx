@@ -21,7 +21,7 @@ export default function PhotographerEventUpload() {
 
   // A photographer cannot read GET /events/:id/, so the event details come
   // from their "my events" list (only currently valid grants are listed).
-  const { data: grants, isLoading: grantsLoading } = useMyPhotographerEvents();
+  const { data: grants, isLoading: grantsLoading, isError: grantsError } = useMyPhotographerEvents();
   const grant = grants?.find((g) => g.event.id === eventId);
 
   const gallery = useEventGallery(grant ? eventId : undefined);
@@ -37,6 +37,18 @@ export default function PhotographerEventUpload() {
         <Skeleton className="mt-4 h-8 w-64" />
         <Skeleton className="mt-6 h-40 w-full rounded-3xl" />
       </div>
+    );
+  }
+
+  // A failed request is not the same as "no access".
+  if (grantsError && !grants) {
+    return (
+      <StateCard
+        icon={ImageOff}
+        message="Couldn't load this event. Check your connection and reload the page."
+        to="/photographer"
+        actionLabel="Back to my events"
+      />
     );
   }
 

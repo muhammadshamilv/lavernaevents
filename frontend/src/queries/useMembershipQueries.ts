@@ -3,7 +3,6 @@ import {
   changePlan,
   getMySubscription,
   getMyUsage,
-  getPlanBySlug,
   getPlans,
   getPortalAccess,
   getTopupPacks,
@@ -24,15 +23,6 @@ export function usePlans() {
   return useQuery({
     queryKey: membershipKeys.plans,
     queryFn: getPlans,
-    staleTime: 5 * 60 * 1000,
-  });
-}
-
-export function usePlan(slug: string | undefined) {
-  return useQuery({
-    queryKey: membershipKeys.plan(slug ?? ""),
-    queryFn: () => getPlanBySlug(slug as string),
-    enabled: !!slug,
     staleTime: 5 * 60 * 1000,
   });
 }

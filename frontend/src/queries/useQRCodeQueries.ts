@@ -18,7 +18,6 @@ export function useEventQRCode(eventId?: number) {
     queryKey: qrCodeKeys.event(eventId ?? 0),
     queryFn: () => getEventQRCode(eventId as number),
     enabled: typeof eventId === "number",
-    // A plan without QR codes answers 402/403 - retrying cannot help.
     retry: false,
   });
 }

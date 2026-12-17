@@ -23,7 +23,7 @@ function buildEventFormData(payload: EventPayload): FormData {
   const formData = new FormData();
 
   for (const [key, value] of Object.entries(payload)) {
-    if (value === undefined || value === null) continue;
+    if (value === undefined) continue;
 
     if (key === "cover_image") {
       if (value instanceof File) {
@@ -32,7 +32,8 @@ function buildEventFormData(payload: EventPayload): FormData {
       continue;
     }
 
-    formData.append(key, String(value));
+    // Multipart has no null: "" tells the server to clear the field.
+    formData.append(key, value === null ? "" : String(value));
   }
 
   return formData;

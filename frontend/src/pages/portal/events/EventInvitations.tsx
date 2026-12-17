@@ -387,7 +387,7 @@ function NotificationLogsTab({ eventId }: { eventId: number }) {
           </span>
           <p className="mt-4 font-semibold text-[var(--brand-navy)]">No sends yet</p>
           <p className="mt-2 text-sm text-slate-500">
-            Every WhatsApp, Email, SMS, or Voice Call attempt for this event will show up here.
+            Every WhatsApp, Email or SMS attempt for this event will show up here.
           </p>
         </Card>
       )}

@@ -20,7 +20,7 @@ export default function FaceSearchStatus({ eventId }: Props) {
   const start = useStartFaceScanMutation(eventId);
   const autoStarted = useRef(false);
 
-  const canScan = !!status && status.available && status.plan_enabled;
+  const canScan = !!status && status.available && status.plan_enabled && !status.retention_closed;
 
   // Photos can be waiting after a server restart or a plan upgrade: kick the
   // scan off once when the page opens.
@@ -43,7 +43,9 @@ export default function FaceSearchStatus({ eventId }: Props) {
   let title = "Photo search";
   let text: string;
 
-  if (!status.plan_enabled) {
+  if (status.retention_closed) {
+    text = "Photo search for this event has ended, because face data is only kept for a limited time after the event. Your photos are not affected.";
+  } else if (!status.plan_enabled) {
     text = "Letting guests find their photos with a selfie comes with plans that include QR codes.";
   } else if (!status.available) {
     surface = "border-amber-200 bg-amber-50";

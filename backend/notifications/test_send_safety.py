@@ -100,7 +100,8 @@ class SendFixture(TestCase):
         template = InvitationTemplate.objects.create(name="Plain", channel="SMS", body_text="Hi {guest_name}")
         ActiveFilledTemplate.objects.update_or_create(
             organizer=organizer,
-            defaults={"template": template, "event": event, "rendered_preview_text": "Hi {guest_name}, join us"},
+            event=event,
+            defaults={"template": template, "rendered_preview_text": "Hi {guest_name}, join us"},
         )
         return event
 

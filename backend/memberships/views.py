@@ -324,14 +324,21 @@ class PortalAccessView(APIView):
 
 
 class TopupPackListView(ListAPIView):
-    """List all active topup packs available for organizers to buy."""
+    """List all active topup packs available for organizers to buy.
+
+    Voice call packs are left out while voice is switched off (they cannot
+    be bought; see payments.services.create_topup_checkout_session)."""
 
     serializer_class = TopupPackSerializer
     permission_classes = [IsAuthenticated]
     pagination_class = None
 
     def get_queryset(self):
-        return TopupPack.objects.filter(is_active=True).order_by("display_order", "price")
+        return (
+            TopupPack.objects.filter(is_active=True)
+            .exclude(kind=TopupPack.Kind.VOICE_CALLS)
+            .order_by("display_order", "price")
+        )
 
     def list(self, request, *args, **kwargs):
         serializer = self.get_serializer(self.get_queryset(), many=True)

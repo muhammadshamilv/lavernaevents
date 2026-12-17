@@ -85,7 +85,9 @@ export function useFaceScanStatus(eventId: number | undefined) {
     retry: false,
     refetchInterval: (query) => {
       const status = query.state.data;
-      return status && status.pending > 0 && status.available && status.plan_enabled ? 5000 : false;
+      return status && status.pending > 0 && status.available && status.plan_enabled && !status.retention_closed
+        ? 5000
+        : false;
     },
   });
 }

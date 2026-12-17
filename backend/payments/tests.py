@@ -915,6 +915,29 @@ class TopupTests(RazorpayTestBase):
         self.subscription.refresh_from_db()
         self.assertEqual(self.subscription.invitations_topup, 100)
 
+    def test_voice_pack_is_refused_and_nothing_is_ordered(self):
+        self.plan.voice_call_limit = 50
+        self.plan.save()
+        voice = TopupPack.objects.create(
+            name="20 calls", kind=TopupPack.Kind.VOICE_CALLS, quantity=20, price=Decimal("99.00")
+        )
+
+        response = self.client.post(
+            "/api/payments/topup/create-checkout-session/", {"pack_id": voice.pk}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Voice call packs are not available", response.json()["message"])
+        self.assertEqual(self.gateway.calls, [])
+        self.assertFalse(TopupPurchase.objects.exists())
+
+    def test_voice_packs_are_not_listed(self):
+        TopupPack.objects.create(name="20 calls", kind=TopupPack.Kind.VOICE_CALLS, quantity=20, price=Decimal("99.00"))
+
+        listed = self.client.get("/api/memberships/topup-packs/").json()["data"]
+
+        self.assertEqual([row["kind"] for row in listed], ["INVITATIONS"])
+
     def test_topup_needs_active_plan(self):
         self.subscription.delete()
 

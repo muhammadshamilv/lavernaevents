@@ -1,5 +1,8 @@
+import re
+
 from gallery.models import GalleryMedia
 from invitations.models import InvitationTemplate
+from invitations.serializers import MAX_BODY_TEXT_CHARS
 from memberships.models import MembershipPlan
 from memberships.topup_models import PlatformChannelPool, PlatformPoolTopup, TopupPack
 from common.validators import validate_image_content
@@ -195,7 +198,14 @@ class AdminMembershipPlanSerializer(serializers.ModelSerializer):
 # --------------------------------------------------
 
 class AdminInvitationTemplateSerializer(serializers.ModelSerializer):
-    """Full read/write serializer for admin template CRUD."""
+    """Full read/write serializer for admin template CRUD.
+
+    Phase 4: channel and body_text are exposed, so a library template can
+    be an SMS or WhatsApp template with its message text (before, every
+    admin template was EMAIL with no text). Voice call templates cannot be
+    created: voice is switched off."""
+
+    TEXT_CHANNELS = (InvitationTemplate.Channel.SMS, InvitationTemplate.Channel.WHATSAPP)
 
     class Meta:
         model = InvitationTemplate
@@ -203,6 +213,8 @@ class AdminInvitationTemplateSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "description",
+            "channel",
+            "body_text",
             "preview_image",
             "background_image",
             "is_active",
@@ -211,6 +223,13 @@ class AdminInvitationTemplateSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+        extra_kwargs = {"body_text": {"max_length": MAX_BODY_TEXT_CHARS}}
+
+    def validate_channel(self, value):
+        if value == InvitationTemplate.Channel.VOICE_CALL:
+            raise serializers.ValidationError("Voice call invitations are not available.")
+
+        return value
 
     @staticmethod
     def _check_image_size(value):
@@ -239,6 +258,31 @@ class AdminInvitationTemplateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"background_image": "Upload the template's background image."}
             )
+
+        channel = attrs.get("channel", getattr(self.instance, "channel", InvitationTemplate.Channel.EMAIL))
+        body_text = attrs.get("body_text", getattr(self.instance, "body_text", "") or "")
+
+        if channel in self.TEXT_CHANNELS and not body_text.strip():
+            raise serializers.ValidationError(
+                {"body_text": "SMS and WhatsApp templates need message text."}
+            )
+
+        if body_text:
+            allowed = set(InvitationTemplate.PLACEHOLDER_FIELDS)
+            if self.instance is not None:
+                allowed |= set(self.instance.custom_field_keys())
+
+            unknown = set(re.findall(r"\{(\w+)\}", body_text)) - allowed
+
+            if unknown:
+                raise serializers.ValidationError(
+                    {
+                        "body_text": (
+                            f"Unknown placeholder(s): {', '.join('{' + p + '}' for p in sorted(unknown))}. "
+                            f"Supported placeholders: {', '.join('{' + p + '}' for p in sorted(allowed))}."
+                        )
+                    }
+                )
 
         return attrs
 

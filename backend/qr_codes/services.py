@@ -6,6 +6,7 @@ from pathlib import Path
 import qrcode
 from decouple import config
 from django.conf import settings
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from events.models import Event
 from gallery.models import GalleryMedia
@@ -52,6 +53,10 @@ SELFIE_ENCODING_JITTERS = 10
 # is shrunk first. 1024px on the long edge is plenty for one close-up face.
 SELFIE_MAX_EDGE = 1024
 MAX_SELFIE_BYTES = 8 * 1024 * 1024
+# Largest selfie request body accepted (all selfies plus multipart overhead).
+# The selfie endpoint keeps uploads in memory only (uploads.py), so this
+# also bounds the memory one request can use.
+MAX_SELFIE_REQUEST_BYTES = MAX_SELFIES * MAX_SELFIE_BYTES + 256 * 1024
 MAX_SELFIE_PIXELS = 40_000_000
 
 # Never return an unbounded number of photos to an anonymous caller.
@@ -230,14 +235,28 @@ def generate_qr_pdf_bytes(qr_code: EventQRCode) -> bytes:
 
 def resolve_active_qr_code(token) -> EventQRCode:
     """Looks up an EventQRCode by its public token for the guest-facing
-    scan flow. A deactivated code is treated the same as not-found, so a
-    guest gets no signal that a code ever existed at that URL."""
+    scan flow (landing page, selfie search, photo download).
 
-    return get_object_or_404(
-        EventQRCode.objects.select_related("event"),
+    Not found (404) when the code is switched off, the event is cancelled,
+    or the organizer's plan no longer includes QR codes and face search
+    (Phase 4, S-9 / F-12). All look the same, so a guest gets no signal
+    that a code ever existed at that URL."""
+
+    from gallery.face_scan import organizer_has_face_search
+
+    qr_code = get_object_or_404(
+        EventQRCode.objects.select_related("event", "event__organizer"),
         token=token,
         is_active=True,
     )
+
+    if qr_code.event.status == Event.Status.CANCELLED:
+        raise Http404("QR code not found.")
+
+    if not organizer_has_face_search(qr_code.event.organizer):
+        raise Http404("QR code not found.")
+
+    return qr_code
 
 
 def _load_selfie_array(selfie_file):
@@ -329,9 +348,14 @@ def match_selfie_to_gallery(
     computed when each gallery photo was uploaded.
     """
 
+    from gallery.face_scan import FaceSearchUnavailable, _load_library
+
     try:
-        import face_recognition
-    except ImportError:
+        # The shared loader also turns the SystemExit that face_recognition
+        # raises when its model package is missing into FaceSearchUnavailable
+        # (W5 F-11), instead of letting it kill the worker.
+        face_recognition = _load_library()
+    except FaceSearchUnavailable:
         logger.error("face_recognition is not installed; selfie matching is unavailable.")
         raise QRCodeError(
             "Photo matching is temporarily unavailable. Please try again later.",

@@ -98,8 +98,8 @@ export function QrPassCard({ className }: { className?: string }) {
       className={cn("rounded-2xl border border-slate-100 bg-white p-3 text-center soft-shadow-lg", className)}
     >
       <QrGlyph className="mx-auto h-24 w-24 rounded-lg" />
-      <p className="mt-2 text-xs font-semibold text-[var(--brand-navy)]">Guest pass</p>
-      <p className="text-[11px] text-slate-400">Scan at the entrance</p>
+      <p className="mt-2 text-xs font-semibold text-[var(--brand-navy)]">Event QR</p>
+      <p className="text-[11px] text-slate-400">Scan to find your photos</p>
     </div>
   );
 }
@@ -135,7 +135,7 @@ export function AnalyticsCard({ className }: { className?: string }) {
         {[
           ["240", "sent"],
           ["78%", "replied"],
-          ["61", "checked in"],
+          ["61", "attending"],
         ].map(([value, label]) => (
           <div key={label}>
             <p className="text-base font-semibold text-[var(--brand-navy)]">{value}</p>
@@ -150,7 +150,7 @@ export function AnalyticsCard({ className }: { className?: string }) {
 /* --------------------------------------------------------- hero composition */
 
 // The one orchestrated moment on the site: the pieces of an event arrive in
-// order - invitation, delivery, RSVP tally, guest pass - then settle into a
+// order - invitation, delivery, RSVP tally, event QR - then settle into a
 // slow float. Under reduced motion they simply appear in place.
 export function HeroVisual() {
   const reduceMotion = useReducedMotion();
@@ -226,7 +226,7 @@ export function HeroVisual() {
         <RsvpCard />
       </motion.div>
 
-      {/* Guest pass */}
+      {/* Event QR */}
       <motion.div {...enter(1.05, -4)} className="absolute bottom-0 left-0 w-32 sm:w-36">
         <QrPassCard />
       </motion.div>
@@ -403,7 +403,6 @@ export function ChannelsCard({ className }: { className?: string }) {
     { label: "WhatsApp", detail: "Personal link to each guest", tone: "bg-[var(--brand-green)]" },
     { label: "Email", detail: "Full invitation card", tone: "bg-[var(--brand-navy)]" },
     { label: "SMS", detail: "Short message with the link", tone: "bg-[var(--brand-pink)]" },
-    { label: "Voice call", detail: "A friendly reminder call", tone: "bg-[var(--brand-gold)]" },
   ];
 
   return (

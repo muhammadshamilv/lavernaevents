@@ -23,6 +23,23 @@ from .serializers import GuestMediaSerializer
 from .services import get_or_create_event_qr_code
 
 
+def give_qr_plan(user):
+    """Guest links work only while the organizer's plan includes QR codes."""
+
+    from decimal import Decimal
+
+    from django.utils import timezone
+
+    from memberships.models import MembershipPlan, Subscription
+
+    plan = MembershipPlan.objects.create(
+        name=f"QR {user.pk}", slug=f"qr-{user.pk}", price=Decimal("499.00"), qr_code_enabled=True,
+    )
+    Subscription.objects.create(
+        user=user, plan=plan, status=Subscription.Status.ACTIVE, expires_at=timezone.now() + timedelta(days=10),
+    )
+
+
 def _png():
     buffer = io.BytesIO()
     Image.new("RGB", (8, 8), "green").save(buffer, format="PNG")
@@ -67,6 +84,7 @@ class GuestDownloadViewTests(TestCase):
             organizer=user, name="Wedding", event_type="WEDDING",
             event_date=date.today() + timedelta(days=5), event_time=time(10, 0),
         )
+        give_qr_plan(user)
         self.qr = get_or_create_event_qr_code(self.event)
         self.mine = self._media("mine.png")
         self.other = self._media("other.png")

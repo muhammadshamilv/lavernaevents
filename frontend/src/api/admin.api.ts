@@ -59,13 +59,6 @@ export async function getAdminUsers(
   return { users: data.data, pagination: data.pagination };
 }
 
-export async function getAdminUserById(userId: number): Promise<AdminUser> {
-  const { data } = await apiClient.get<ApiResponse<AdminUser>>(
-    `/admin-panel/users/${userId}/`
-  );
-  return data.data;
-}
-
 export async function updateAdminUser(
   userId: number,
   payload: AdminUserUpdatePayload

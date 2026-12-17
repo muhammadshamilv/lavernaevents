@@ -8,8 +8,6 @@ import type {
   EventStandardDefaults,
   FillActiveTemplatePayload,
   Invitation,
-  InvitationPreviewRequest,
-  InvitationPreviewResult,
   InvitationReport,
   InvitationTemplate,
   InvitationTemplateList,
@@ -38,22 +36,10 @@ export async function getInvitationTemplateList(): Promise<InvitationTemplateLis
   };
 }
 
-export async function getInvitationTemplates(): Promise<InvitationTemplate[]> {
-  return (await getInvitationTemplateList()).templates;
-}
-
 /** Remove one of the organizer's own uploaded templates. */
 export async function deleteCustomTemplate(templateId: number): Promise<DeleteTemplateResult> {
   const { data } = await apiClient.delete<ApiResponse<DeleteTemplateResult>>(
     `/invitation-templates/${templateId}/`
-  );
-
-  return data.data;
-}
-
-export async function getMyCustomTemplates(): Promise<CustomTemplate[]> {
-  const { data } = await apiClient.get<ApiResponse<CustomTemplate[]>>(
-    "/invitation-templates/mine/"
   );
 
   return data.data;
@@ -87,18 +73,6 @@ export async function uploadCustomTemplate(
   return data.data;
 }
 
-export async function previewInvitation(
-  eventId: number,
-  payload: InvitationPreviewRequest
-): Promise<InvitationPreviewResult> {
-  const { data } = await apiClient.post<ApiResponse<InvitationPreviewResult>>(
-    `/events/${eventId}/invitations/preview/`,
-    payload
-  );
-
-  return data.data;
-}
-
 export async function getEventStandardDefaults(eventId: number): Promise<EventStandardDefaults> {
   const { data } = await apiClient.get<ApiResponse<EventStandardDefaults>>(
     `/events/${eventId}/invitations/standard-defaults/`
@@ -107,18 +81,34 @@ export async function getEventStandardDefaults(eventId: number): Promise<EventSt
   return data.data;
 }
 
-export async function getActiveFilledTemplate(): Promise<ActiveFilledTemplate | null> {
+/** The template filled in for one event (each event has its own). */
+export async function getActiveFilledTemplate(
+  eventId: number
+): Promise<ActiveFilledTemplate | null> {
   const { data } = await apiClient.get<ApiResponse<ActiveFilledTemplate | null>>(
-    "/invitation-templates/active/"
+    "/invitation-templates/active/",
+    { params: { event: eventId } }
+  );
+
+  return data.data;
+}
+
+/** Every event's filled template, most recently confirmed first. */
+export async function getActiveFilledTemplates(): Promise<ActiveFilledTemplate[]> {
+  const { data } = await apiClient.get<ApiResponse<ActiveFilledTemplate[]>>(
+    "/invitation-templates/active/list/"
   );
 
   return data.data;
 }
 
 /** The confirmed template rendered the way guests will receive it. */
-export async function getActiveTemplatePreview(): Promise<ActiveTemplatePreview | null> {
+export async function getActiveTemplatePreview(
+  eventId: number
+): Promise<ActiveTemplatePreview | null> {
   const { data } = await apiClient.get<ApiResponse<ActiveTemplatePreview | null>>(
-    "/invitation-templates/active/preview/"
+    "/invitation-templates/active/preview/",
+    { params: { event: eventId } }
   );
 
   return data.data;
@@ -135,8 +125,10 @@ export async function fillActiveTemplate(
   return data.data;
 }
 
-export async function deselectActiveTemplate(): Promise<void> {
-  await apiClient.delete<ApiResponse<null>>("/invitation-templates/active/");
+export async function deselectActiveTemplate(eventId: number): Promise<void> {
+  await apiClient.delete<ApiResponse<null>>("/invitation-templates/active/", {
+    params: { event: eventId },
+  });
 }
 
 export interface EventInvitationsPage {

@@ -9,7 +9,6 @@ import {
   Lock,
   Mail,
   MessageCircle,
-  PhoneCall,
   QrCode,
   ScanFace,
   Send,
@@ -47,16 +46,14 @@ const CHANNELS: Array<{ icon: LucideIcon; label: string }> = [
   { icon: MessageCircle, label: "WhatsApp" },
   { icon: Mail, label: "Email" },
   { icon: Smartphone, label: "SMS" },
-  { icon: PhoneCall, label: "Voice call" },
 ];
 
 const MARQUEE_ITEMS: MarqueeItem[] = [
   { icon: MessageCircle, label: "WhatsApp invitations" },
   { icon: Mail, label: "Email cards" },
   { icon: Smartphone, label: "SMS reminders" },
-  { icon: PhoneCall, label: "Voice calls" },
   { icon: Users, label: "Live RSVP tracking" },
-  { icon: QrCode, label: "QR guest passes" },
+  { icon: QrCode, label: "Event QR code" },
   { icon: ScanFace, label: "Selfie photo search" },
   { icon: Lock, label: "Private event galleries" },
 ];
@@ -80,7 +77,7 @@ const STEPS: Array<{ icon: LucideIcon; title: string; description: string }> = [
   {
     icon: Users,
     title: "Celebrate and share",
-    description: "Check guests in with QR passes, then share every photo through one event gallery.",
+    description: "Share your event's QR code, then gather every photo in one event gallery.",
   },
 ];
 
@@ -323,8 +320,8 @@ export default function Home() {
 
             <StaggerItem>
               <SpotlightCard className="h-full p-6 sm:p-8">
-                <h3 className="text-xl font-semibold text-[var(--brand-navy)]">Passes at the door</h3>
-                <p className="mt-2 text-slate-500">Each guest gets a QR pass you can scan to check them in.</p>
+                <h3 className="text-xl font-semibold text-[var(--brand-navy)]">Your event's QR code</h3>
+                <p className="mt-2 text-slate-500">Guests scan your event's QR code to find the photos they appear in.</p>
                 <QrPassCard className="mx-auto mt-6 w-36 shadow-none ring-1 ring-slate-100" />
               </SpotlightCard>
             </StaggerItem>
@@ -346,7 +343,7 @@ export default function Home() {
                 <div>
                   <h3 className="text-xl font-semibold text-[var(--brand-navy)]">See how it's going</h3>
                   <p className="mt-2 max-w-md text-slate-500">
-                    Invitations sent, replies in, guests checked in. Your numbers update as things happen, so there is
+                    Invitations sent, replies in, guests attending. Your numbers update as things happen, so there is
                     nothing to add up by hand.
                   </p>
                 </div>
@@ -385,7 +382,7 @@ export default function Home() {
                   {[
                     "Matches only against photos from your event",
                     "Photographers upload straight from their phones",
-                    "Included on plans with QR guest passes",
+                    "Included on plans that include the event QR code",
                   ].map((line) => (
                     <li key={line} className="flex items-start gap-2.5">
                       <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-green-light)]" />

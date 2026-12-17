@@ -43,6 +43,20 @@ class GuestSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True, default=None)
     channel_status = serializers.SerializerMethodField()
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        # Only this event's categories can be chosen, so an id from another
+        # organizer's event reads "does not exist", the same as an unknown
+        # id (F-05: no existence oracle).
+        event = getattr(self.instance, "event", None) if isinstance(self.instance, Guest) else None
+        if event is None:
+            view = self.context.get("view")
+            event = getattr(view, "event", None) if view else None
+
+        if event is not None and "category" in self.fields:
+            self.fields["category"].queryset = GuestCategory.objects.filter(event=event)
+
     class Meta:
         model = Guest
         fields = (
@@ -210,6 +224,12 @@ class ContactImportRequestSerializer(serializers.Serializer):
     """The full batch submitted from the Contact Import review table."""
 
     guests = ContactImportRowSerializer(many=True)
+
+    def limit_categories_to(self, event) -> None:
+        """Only this event's categories can be chosen (F-05): an id from
+        another event reads "does not exist", like an unknown id."""
+
+        self.fields["guests"].child.fields["category"].queryset = GuestCategory.objects.filter(event=event)
 
     def validate_guests(self, value):
         if not value:

@@ -126,6 +126,44 @@ class PublicReviewTests(TestCase):
         self.assertEqual(Review.objects.count(), 0)
 
 
+class PerVisitorReviewCapTests(TestCase):
+    """L4: one visitor cannot use up the shared hourly cap."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def post(self, index, ip):
+        return self.client.post(
+            URL, {**GOOD, "message": f"Review number {index} from one visitor"}, format="json", REMOTE_ADDR=ip,
+        )
+
+    def test_a_visitor_is_capped_per_hour(self):
+        for index in range(services.MAX_PER_IP_PER_HOUR):
+            self.assertEqual(self.post(index, "203.0.113.7").status_code, 201)
+
+        blocked = self.post(99, "203.0.113.7")
+
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(Review.objects.count(), services.MAX_PER_IP_PER_HOUR)
+
+    def test_another_visitor_is_not_blocked(self):
+        for index in range(services.MAX_PER_IP_PER_HOUR):
+            self.post(index, "203.0.113.7")
+
+        self.assertEqual(self.post(50, "198.51.100.9").status_code, 201)
+
+    def test_a_double_submit_does_not_count(self):
+        self.post(1, "203.0.113.8")
+        for _ in range(5):
+            self.post(1, "203.0.113.8")
+
+        self.assertEqual(self.post(2, "203.0.113.8").status_code, 201)
+
+    def test_the_cache_key_holds_no_raw_address(self):
+        self.assertNotIn("203.0.113.7", services._ip_key("203.0.113.7"))
+
+
 class AdminReviewTests(TestCase):
     def setUp(self):
         cache.clear()
