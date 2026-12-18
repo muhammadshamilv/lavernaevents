@@ -51,6 +51,8 @@ docs/13 (jobs), docs/11 (headers, deployment notes).
 - [ ] `TRUSTED_PROXY_COUNT=1` with nginx in front (no Cloudflare proxy), or the real-IP setup in
       docs/14 section 9 if you turn the orange cloud on. Test: two different users are not
       throttled as one.
+- [ ] `THROTTLE_*` values set in the server env file (see `laverna.env.example`), then a test
+      from one shared IP.
 - [ ] `OTP_DELIVERY` has no `console`; `DEBUG=False`; startup passes the guards.
 - [ ] `HEALTH_CHECK_STORAGE` left off (the uptime monitor uses `/api/health/`).
 - [ ] First deploy `deploy.sh --first`, then `seed_defaults` output read (it warns that prices are

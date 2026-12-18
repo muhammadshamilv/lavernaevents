@@ -251,6 +251,17 @@ Checks: kit tests 37 OK; `run.sh` shellcheck clean; backend 962 OK (7 skipped) o
 
 Not verified: real faces (fixtures empty), the VPS, nginx with unix sockets/TLS and real client IPs (per-IP `limit_req` never triggered), the system-level `MemoryMax`, real 8 MB phone photos, larger shared-IP crowds, variance across runs.
 
+## Staging prep (branch `fix/staging-prep`, from `origin/main` 1b3b0d7)
+**Status:** complete (2026-12-18); not pushed.
+
+- `deploy/env/laverna.env.example`: the six rates from docs/19 are active lines: `THROTTLE_UPLOAD=200/min`, `THROTTLE_SEND=120/min`, `THROTTLE_GUEST_PUBLIC=300/min`, `THROTTLE_ANON=600/min`, `THROTTLE_SELFIE=20/min`, `THROTTLE_SELFIE_HOUR=120/hour`, marked "laptop only, re-check on staging". Names match `config/settings.py` (lines 365, 378–384); all six parse with `common.throttling.parse_rate` (line 134). A rate that does not parse turns that limit off with only a log warning (noted in docs/14). Backend defaults and `backend/.env.example` unchanged.
+- docs/14 describes the six values where the env file is set up; docs/17 section C has a new item: values set, then a test from one shared IP.
+- `ScanEvent.tsx`: a 503 whose `errors.selfie` contains "busy" (nginx's selfie cap) shows "Photo search is busy right now. Please try again in a minute."; any other 503 keeps "temporarily unavailable". Text only. docs/14 updated to match.
+
+Checks: `tsc -b --noEmit` OK; `npm run lint` exit 0 (2 warnings, both already there, in other files); `vite build` OK into a scratch dir; deploy-kit shellcheck (`-x -S warning`, container) clean; `selftest.sh` 29/29. Backend not touched, suite not run.
+
+Not verified: no frontend unit test (the project has no frontend test runner); the busy text in a browser through nginx.
+
 ## Decisions and notes
 
 Decided 2026-12-16:

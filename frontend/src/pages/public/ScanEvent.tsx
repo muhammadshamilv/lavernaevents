@@ -35,6 +35,13 @@ function isNotFound(error: unknown): boolean {
   return (error as { response?: { status?: number } } | null)?.response?.status === 404;
 }
 
+/** nginx's "too many selfie searches in flight" 503: errors.selfie contains "busy". */
+function isSelfieBusy(error: unknown): boolean {
+  const selfie = (error as { response?: { data?: { errors?: { selfie?: unknown } } } } | null)
+    ?.response?.data?.errors?.selfie;
+  return Array.isArray(selfie) && selfie.some((item) => typeof item === "string" && item.includes("busy"));
+}
+
 /** A friendly message for a failed selfie search. */
 function selfieErrorMessage(error: unknown): string {
   switch ((error as { response?: { status?: number } } | null)?.response?.status) {
@@ -45,6 +52,7 @@ function selfieErrorMessage(error: unknown): string {
     case 413:
       return "That photo is too large. Please take a new selfie with your phone camera.";
     case 503:
+      if (isSelfieBusy(error)) return "Photo search is busy right now. Please try again in a minute.";
       return "Photo search is temporarily unavailable. Please try again in a few minutes.";
     default:
       return getApiErrorMessage(error, "Couldn't process that selfie. Please try again.");
