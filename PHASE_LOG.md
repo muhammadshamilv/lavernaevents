@@ -230,6 +230,27 @@ Not verified:
 - Deleting an `Invitation` row in Django `/admin/` still leaves its card files (not in B6's list, so left as is).
 - Guests have no admin-panel delete, so staff can now only delete a guest from the organizer's page.
 
+## Load-test re-run (branch `chore/load-test-rerun`, from `origin/main` 7782e3d)
+**Status:** complete (2026-12-18); not pushed. Report: `docs/19_LOAD_TEST_RERUN.md` (docs/18 unchanged). No application code changed.
+
+Runs (laptop, one run each, generated selfies with no real faces; throttles through env: upload 200/min, send 120/min, guest_public 300/min, anon 600/min, selfie 20/min, selfie_hour 120/hour):
+- A `20261217-232055`: all scenarios, `--workers 3 --threads 2`. **Its upload and ramp are invalid** (the disk filled: 128 × Errno 28); replaced by A2 `20261218-001449` (same flags).
+- B `20261218-004334`: selfie pool (2×1, `MemoryMax=1536M`) behind nginx rendered from `deploy/nginx/laverna.conf`, with camera-sized selfies (7.8–7.9 MiB, 1 and 3 files).
+
+Results vs docs/18:
+- **B1:** 0 SIGSEGV/SIGABRT with 3×2 (was 46 + 24); 0 dropped connections (was 377). Selfie p95 still fails without the pool (10.9 s / 16.0 s) and the probe p95 is 12.5 s.
+- **B2:** with the pool + nginx, probe p95 32 ms (was 9.62 s); admitted selfie p95 7.2 s / 6.5 s; 3,630 busy 503s, all JSON with `Retry-After: 30`, all from `limit_conn`. 82 % of selfie requests at 10→20 concurrent got "busy" (pool about 0.8 selfies/s on this laptop).
+- Selfie pool memory peak 894 MB of 1,536 MB with 8 MB selfies; 6 of 6 answered (p95 12 s).
+- **B3:** upload 500/500 (was 152). **B4:** double bulk send 500/500 (was 150), 0 duplicates, quota = sent. **B5:** shared-IP RSVP 0 % refused (was 28 %), selfie 0 of 10 (was 9 of 16).
+- **B6:** 8 of 8 app/admin-panel delete paths leave 0 files. The 6 Django `/admin/` cases are closed (`has_delete_permission` False even for a superuser); `check_file_cleanup.py` calls `delete_model` directly and still reports them.
+- RSVP, login/dashboard and the ramp (about 174 req/s) are unchanged within noise.
+
+Kit changes: `LOADTEST_SELFIE_POOL=1` mode (selfie gunicorn + nginx container, busy-503 accounting, `--local-ips`, pool cgroup memory), `nginx/render_conf.py` + `test_nginx_conf.py`, `seed.py --big-selfies`, `docker rm -f -v`, refusal below 5 GB free (`LOADTEST_MIN_FREE_GB`), free space and machine load logged at start and end.
+
+Checks: kit tests 37 OK; `run.sh` shellcheck clean; backend 962 OK (7 skipped) on SQLite with `config.test_settings`.
+
+Not verified: real faces (fixtures empty), the VPS, nginx with unix sockets/TLS and real client IPs (per-IP `limit_req` never triggered), the system-level `MemoryMax`, real 8 MB phone photos, larger shared-IP crowds, variance across runs.
+
 ## Decisions and notes
 
 Decided 2026-12-16:

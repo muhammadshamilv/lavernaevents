@@ -17,7 +17,7 @@ FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "faces"
 FIXTURE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 
-def generated_photo(path: Path, seed: int, size=(4000, 3000), quality=88) -> Path:
+def generated_photo(path: Path, seed: int, size=(4000, 3000), quality=88, noise_sigma=9.0) -> Path:
     rng = np.random.default_rng(seed)
     width, height = size
     # Smooth colour field (cheap to make, compresses like a real photo).
@@ -32,7 +32,7 @@ def generated_photo(path: Path, seed: int, size=(4000, 3000), quality=88) -> Pat
         (draw.ellipse if pyrand.random() < 0.5 else draw.rectangle)((x0, y0, x1, y1), fill=colour)
     image = image.filter(ImageFilter.GaussianBlur(2))
     # Sensor-like noise so the JPEG has realistic size and entropy.
-    noise = rng.normal(0, 9, size=(height, width, 3))
+    noise = rng.normal(0, noise_sigma, size=(height, width, 3))
     array = np.clip(np.asarray(image, dtype=np.int16) + noise, 0, 255).astype(np.uint8)
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(array).save(path, "JPEG", quality=quality)
@@ -42,6 +42,30 @@ def generated_photo(path: Path, seed: int, size=(4000, 3000), quality=88) -> Pat
 def generated_selfie(path: Path, seed: int) -> Path:
     # The frontend re-encodes selfies to JPEG, max 1600 px.
     return generated_photo(path, seed, size=(1200, 1600), quality=85)
+
+
+CAMERA_SELFIE_LIMIT = 8 * 1024 * 1024  # qr_codes.services.MAX_SELFIE_BYTES
+
+
+def camera_selfie(path: Path, seed: int, limit: int = CAMERA_SELFIE_LIMIT) -> Path:
+    """A camera-sized selfie (4000x3000, 12 MP) as large as the server accepts.
+
+    The worst case for memory in the selfie pool: a phone photo sent without
+    the scan page's re-encoding. Noise is raised step by step and the largest
+    file under `limit` (minus 64 KiB) is kept.
+    """
+
+    best = None
+    for sigma in (9.0, 9.5, 10.0, 10.5, 11.0, 11.5, 12.0):
+        generated_photo(path, seed, size=(4000, 3000), quality=97, noise_sigma=sigma)
+        size = path.stat().st_size
+        if size > limit - 64 * 1024:
+            break
+        best = sigma
+    if best is None:
+        raise RuntimeError("camera_selfie: even the smallest setting is over the limit")
+    generated_photo(path, seed, size=(4000, 3000), quality=97, noise_sigma=best)
+    return path
 
 
 def face_fixtures() -> list[Path]:

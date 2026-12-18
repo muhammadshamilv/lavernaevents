@@ -43,7 +43,9 @@ unit's flags (`--workers 3 --threads 2 --timeout 90 --max-requests 2000`, overri
 `LOADTEST_WORKERS`/`LOADTEST_THREADS`) and a Celery worker (`--concurrency 2`, under a 2 GB
 `systemd-run --user --scope` like `MemoryMax=2G` when available), samples resources, runs the
 scenarios, checks the results in the database, deletes the tagged data, stops everything and
-**removes the containers** (`--keep` leaves them). Results: `loadtest/results/<run>/` (git-ignored).
+**removes the containers** with their anonymous data volumes (`docker rm -f -v`; `--keep` leaves them).
+It refuses to start with less than 5 GB free on the results folder or Docker's data folder
+(`LOADTEST_MIN_FREE_GB`), and logs the free space at the start and the end of `run.log`. Results: `loadtest/results/<run>/` (git-ignored).
 
 | Scenario | What | Targets |
 |---|---|---|
@@ -57,6 +59,32 @@ scenarios, checks the results in the database, deletes the tagged data, stops ev
 | `login` | 100 organizers log in and browse dashboards | p95 < 500 ms (login itself < 1.5 s) |
 | `ramp` | mixed traffic +10 req/s every 30 s until 5 % errors or p95 > 2 s | finds the limit |
 | `file_cleanup` | every delete path, checks which leave stored files behind | correctness |
+
+### Selfie pool + nginx (deploy topology)
+
+```bash
+LOADTEST_SELFIE_POOL=1 loadtest/run.sh selfie selfie_ramp
+```
+
+Adds, locally only, what the deploy kit runs for guest selfies:
+
+- a second gunicorn on `127.0.0.1:18001` with `laverna-selfie.service`'s flags (`--workers 2 --threads 1
+  --timeout 60 --max-requests 500`), under `MemoryMax=1536M` (systemd user scope when available);
+- nginx (`nginx:stable-alpine`, container `laverna-loadtest-nginx`, host network) on `127.0.0.1:18080`
+  with a config **rendered from `deploy/nginx/laverna.conf`** by `nginx/render_conf.py`. Only the
+  upstreams (TCP instead of unix sockets), the listen line and the TLS/redirect lines change; the run
+  folder keeps the rendered file, a diff against the deploy file and the `nginx -t` output.
+  `test_nginx_conf.py` checks that the selfie location, the maps, the busy handler and the zones are
+  identical to the deploy file.
+
+The selfie scenarios then go through nginx; k6 spreads its connections over `127.0.1.1–127.0.1.250`
+(`--local-ips`) so nginx's per-IP `limit_req` sees many clients. nginx's own JSON 503 "busy" is counted
+as `selfie_busy` (each one checked for `Retry-After: 30` and JSON; any other 5xx still fails), and the
+latency targets use `selfie_admitted` (answers from the pool). The `selfie` scenario adds 6
+camera-sized selfies just under the 8 MiB limit (seed `--big-selfies 4`; 1 and 3 files per request,
+retried while busy). A second sampler writes `resources-selfie-pool.csv` with the pool's cgroup memory
+(`gunicorn_cgroup_peak_mb`, compare with the 1536M cap). Crash counts per pool: `*.crashes.json`.
+Every run also writes `machine_load_start.txt`/`machine_load_end.txt` (load average, top processes).
 
 Other files: `seed.py`, `cleanup.py` (dry run by default), `verify.py` (after-run database checks),
 `sampler.py` (CPU, RAM, swap, gunicorn workers/RSS/restarts, Celery RSS and cgroup memory, DB

@@ -33,6 +33,7 @@ FIELDS = [
     "gunicorn_worker_max_rss_mb", "gunicorn_new_pids",
     "celery_procs", "celery_rss_mb", "celery_cgroup_mb", "celery_cgroup_peak_mb",
     "db_conns", "celery_queue", "face_pending",
+    "gunicorn_cgroup_mb", "gunicorn_cgroup_peak_mb",
 ]
 _stop = False
 
@@ -153,6 +154,8 @@ def main():
     parser.add_argument("--psql", default="")
     parser.add_argument("--db-name", default="laverna_loadtest")
     parser.add_argument("--redis", default="")
+    parser.add_argument("--gunicorn-cgroup", action="store_true",
+                        help="gunicorn runs in its own memory-capped scope: record that cgroup's memory")
     args = parser.parse_args()
 
     signal.signal(signal.SIGTERM, _on_signal)
@@ -196,6 +199,9 @@ def main():
                            gunicorn_pss_mb=round(sum(pss_mb(p) for p in procs), 1),
                            gunicorn_master_rss_mb=round(rss_mb(gpid), 1),
                            gunicorn_worker_max_rss_mb=round(max((rss_mb(p) for p in workers), default=0), 1))
+                if args.gunicorn_cgroup:
+                    current, peak = cgroup_memory(gpid)
+                    row.update(gunicorn_cgroup_mb=current, gunicorn_cgroup_peak_mb=peak)
 
             cpid = read_pid(args.celery_pid, args.celery_pidfile)
             if cpid:

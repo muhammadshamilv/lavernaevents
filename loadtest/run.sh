@@ -2,6 +2,7 @@
 # LavernaEvents load-test runner. See loadtest/README.md.
 #
 #   loadtest/run.sh [--smoke] [--keep] [scenario ...]          # local (default: all)
+#   LOADTEST_SELFIE_POOL=1 loadtest/run.sh [--smoke] selfie selfie_ramp   # deploy topology (below)
 #   LOADTEST_TARGET=https://staging.example.org LOADTEST_ALLOWED_HOSTS=staging.example.org \
 #     LOADTEST_CONFIRM=yes loadtest/run.sh --remote --seed-dir DIR [scenario ...]
 #
@@ -13,6 +14,14 @@
 # available), seeds tagged data, runs the scenarios with k6 in Docker, samples
 # resources, then stops everything and removes the containers (--keep leaves
 # them for inspection). Nothing in backend/.env is read.
+#
+# LOADTEST_SELFIE_POOL=1 (local only) adds the deploy kit's selfie topology: a
+# second gunicorn on 127.0.0.1:18001 with laverna-selfie.service's flags under
+# MemoryMax=1536M, and nginx (Docker, host network) on 127.0.0.1:18080 with a
+# config rendered from deploy/nginx/laverna.conf (nginx/render_conf.py). The
+# selfie scenarios then go through nginx (k6 spreads its connections over
+# 127.0.1.x so nginx's per-IP limit_req sees many clients); camera-sized
+# selfies are added (seed --big-selfies). Other scenarios still hit :18000.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +39,13 @@ APP_PORT=18000
 WORKERS="${LOADTEST_WORKERS:-3}"
 THREADS="${LOADTEST_THREADS:-2}"
 WORKER_CONCURRENCY="${LOADTEST_WORKER_CONCURRENCY:-2}"
+SELFIE_POOL="${LOADTEST_SELFIE_POOL:-0}"
+SELFIE_PORT=18001
+NGINX_PORT=18080
+NGINX_NAME="laverna-loadtest-nginx"
+NGINX_IMAGE="${LOADTEST_NGINX_IMAGE:-nginx:stable-alpine}"
+SELFIE_FLAGS=(--workers 2 --threads 1 --timeout 60 --graceful-timeout 30 --max-requests 500 --max-requests-jitter 50)
+SELFIE_MEMORY_MAX="1536M"
 ALL_SCENARIOS=(file_cleanup login rsvp rsvp_venue bulk selfie selfie_venue selfie_ramp upload ramp)
 
 SMOKE=0 KEEP=0 REMOTE=0 SEED_DIR=""
@@ -62,7 +78,40 @@ else
   TARGET="http://127.0.0.1:$APP_PORT"
 fi
 "$PY" "$LT/guard.py" target "$TARGET" || { echo "refused by guard: nothing was started" >&2; exit 2; }
+((SELFIE_POOL)) && ((REMOTE)) && { echo "LOADTEST_SELFIE_POOL is local only" >&2; exit 2; }
+((SELFIE_POOL)) && { "$PY" "$LT/guard.py" target "http://127.0.0.1:$NGINX_PORT" || exit 2; }
+# Free disk space: results, uploaded media and the Docker data (Postgres, Redis)
+# all grow during a run; a full disk makes uploads fail with "No space left on
+# device" and invalidates the run (run 20261217-232055). Refuse below the minimum.
+MIN_FREE_GB="${LOADTEST_MIN_FREE_GB:-5}"
+DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)"
+free_space() {  # "<path>: <free> GB free" for the results folder and Docker's data folder
+  local path
+  for path in "$LT" ${DOCKER_ROOT:+"$DOCKER_ROOT"}; do
+    df -Pk "$path" 2>/dev/null | awk -v p="$path" 'NR == 2 {printf "%s (%s): %.1f GB free\n", p, $6, $4 / 1048576}'
+  done
+}
+min_free_kb() {
+  local path min="" kb
+  for path in "$LT" ${DOCKER_ROOT:+"$DOCKER_ROOT"}; do
+    kb="$(df -Pk "$path" 2>/dev/null | awk 'NR == 2 {print $4}')"
+    [[ -n "$kb" ]] && { [[ -z "$min" ]] || ((kb < min)); } && min="$kb"
+  done
+  echo "${min:-0}"
+}
+if (( $(min_free_kb) < MIN_FREE_GB * 1048576 )); then
+  echo "refused: less than $MIN_FREE_GB GB free (LOADTEST_MIN_FREE_GB); nothing was started:" >&2
+  free_space >&2
+  exit 2
+fi
 mkdir -p "$RUN_DIR"
+
+machine_load() {  # snapshot of what else the machine is doing (report: machine load)
+  { echo "# $1 $(date -Is)"; uptime; echo "cores: $(nproc)"; free -m
+    echo "# top CPU processes"; ps -eo pid,pcpu,pmem,rss,comm --sort=-pcpu | head -n 16; } >"$RUN_DIR/machine_load_$1.txt" 2>&1
+}
+machine_load start
+while read -r line; do log "disk at start: $line"; done < <(free_space)
 
 PIDS=()
 cleanup() {
@@ -70,12 +119,18 @@ cleanup() {
   for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
   if [[ -f "$RUN_DIR/gunicorn.pid" ]]; then kill -TERM "$(cat "$RUN_DIR/gunicorn.pid")" 2>/dev/null || true; fi
   if [[ -f "$RUN_DIR/celery.pid" ]]; then kill -TERM "$(cat "$RUN_DIR/celery.pid")" 2>/dev/null || true; fi
+  if [[ -f "$RUN_DIR/gunicorn-selfie.pid" ]]; then kill -TERM "$(cat "$RUN_DIR/gunicorn-selfie.pid")" 2>/dev/null || true; fi
+  if ((SELFIE_POOL)); then docker logs "$NGINX_NAME" >"$RUN_DIR/nginx.log" 2>&1 || true; fi
   sleep 3
+  machine_load end
+  while read -r line; do log "disk at end: $line"; done < <(free_space)
   if ((!REMOTE)); then
     if ((KEEP)); then
       log "--keep: containers $PG_NAME and $REDIS_NAME left running"
+      ((SELFIE_POOL)) && docker rm -f -v "$NGINX_NAME" >/dev/null 2>&1 || true
     else
-      docker rm -f "$PG_NAME" "$REDIS_NAME" >/dev/null 2>&1 || true
+      # -v: also the containers' anonymous data volumes (postgres:16 and redis declare one).
+      docker rm -f -v "$PG_NAME" "$REDIS_NAME" "$NGINX_NAME" >/dev/null 2>&1 || true
       log "containers removed"
     fi
   fi
@@ -94,13 +149,15 @@ if ((REMOTE)); then
   log "remote run against an allow-listed host; resources must be sampled ON the server (README)"
 else
   # ------------------------------------------------------------ local stack
-  for port in $PG_PORT $REDIS_PORT $APP_PORT; do
+  PORTS=("$PG_PORT" "$REDIS_PORT" "$APP_PORT")
+  ((SELFIE_POOL)) && PORTS+=("$SELFIE_PORT" "$NGINX_PORT")
+  for port in "${PORTS[@]}"; do
     if grep -qE "[:.]$port\$" <<<"$(ss -ltn | awk '{print $4}')"; then
-      echo "port $port is already in use (leftover run? docker rm -f $PG_NAME $REDIS_NAME)" >&2; exit 2
+      echo "port $port is already in use (leftover run? docker rm -f -v $PG_NAME $REDIS_NAME $NGINX_NAME)" >&2; exit 2
     fi
   done
-  if grep -qE "^($PG_NAME|$REDIS_NAME)\$" <<<"$(docker ps -a --format '{{.Names}}')"; then
-    echo "a $PG_NAME/$REDIS_NAME container exists; remove it first" >&2; exit 2
+  if grep -qE "^($PG_NAME|$REDIS_NAME|$NGINX_NAME)\$" <<<"$(docker ps -a --format '{{.Names}}')"; then
+    echo "a $PG_NAME/$REDIS_NAME/$NGINX_NAME container exists; remove it first" >&2; exit 2
   fi
 
   LOADTEST_DB_PASSWORD="$(openssl rand -hex 24)"
@@ -130,6 +187,7 @@ else
   else
     SEED_ARGS=()
   fi
+  ((SELFIE_POOL)) && SEED_ARGS+=(--big-selfies 4)
   "$PY" "$LT/seed.py" --run-dir "$RUN_DIR" "${SEED_ARGS[@]}" 2>&1 | tee -a "$RUN_DIR/run.log"
 
   # Celery worker, capped like the deploy unit (MemoryMax=2G) when user scopes work.
@@ -154,6 +212,41 @@ else
   for _ in $(seq 60); do curl -fs -o /dev/null "$TARGET/api/health/" && break; sleep 1; done
   curl -fs -o /dev/null "$TARGET/api/health/" || { log "gunicorn did not come up"; exit 1; }
   for _ in $(seq 30); do [[ -s "$RUN_DIR/celery.pid" ]] && break; sleep 1; done
+
+  if ((SELFIE_POOL)); then
+    # Selfie pool: laverna-selfie.service's flags and memory cap, TCP instead of its unix socket.
+    SELFIE_CMD=("$BACKEND/venv/bin/gunicorn" config.wsgi:application --bind "127.0.0.1:$SELFIE_PORT" "${SELFIE_FLAGS[@]}"
+                --pid "$RUN_DIR/gunicorn-selfie.pid" --access-logfile "$RUN_DIR/gunicorn-selfie-access.log"
+                --error-logfile "$RUN_DIR/gunicorn-selfie-error.log" --capture-output)
+    if systemd-run --user --scope -q -p MemoryMax=$SELFIE_MEMORY_MAX true 2>/dev/null; then
+      SELFIE_CAP="MemoryMax=$SELFIE_MEMORY_MAX (systemd user scope)"
+      systemd-run --user --scope -q -p MemoryMax=$SELFIE_MEMORY_MAX --unit "laverna-loadtest-selfie-$$" -- \
+        "${SELFIE_CMD[@]}" >"$RUN_DIR/gunicorn-selfie.out" 2>&1 &
+    else
+      SELFIE_CAP="none (measured only)"
+      "${SELFIE_CMD[@]}" >"$RUN_DIR/gunicorn-selfie.out" 2>&1 &
+    fi
+    PIDS+=($!)
+    for _ in $(seq 60); do curl -fs -o /dev/null "http://127.0.0.1:$SELFIE_PORT/api/health/" && break; sleep 1; done
+    curl -fs -o /dev/null "http://127.0.0.1:$SELFIE_PORT/api/health/" || { log "selfie pool did not come up"; exit 1; }
+
+    # nginx with the deploy config (only upstreams/listen/TLS changed; see the .diff).
+    "$PY" "$LT/nginx/render_conf.py" --out "$RUN_DIR/nginx/laverna.conf" \
+      --main "127.0.0.1:$APP_PORT" --selfie "127.0.0.1:$SELFIE_PORT" --listen "127.0.0.1:$NGINX_PORT"
+    NGINX_MOUNTS=(-v "$RUN_DIR/nginx/laverna.conf:/etc/nginx/conf.d/default.conf:ro"
+                  -v "$REPO/deploy/nginx/proxy.conf:/etc/nginx/snippets/laverna-proxy.conf:ro"
+                  -v "$REPO/deploy/nginx/proxy-headers.conf:/etc/nginx/snippets/laverna-proxy-headers.conf:ro"
+                  -v "$REPO/deploy/nginx/security-headers.conf:/etc/nginx/snippets/laverna-security-headers.conf:ro")
+    docker run --rm --network host "${NGINX_MOUNTS[@]}" "$NGINX_IMAGE" nginx -t >"$RUN_DIR/nginx/nginx-t.log" 2>&1 \
+      || { log "nginx -t failed (see nginx/nginx-t.log)"; exit 1; }
+    docker run -d --name "$NGINX_NAME" --network host "${NGINX_MOUNTS[@]}" "$NGINX_IMAGE" >/dev/null
+    for _ in $(seq 30); do curl -fs -o /dev/null "http://127.0.0.1:$NGINX_PORT/api/health/" && break; sleep 1; done
+    curl -fs -o /dev/null "http://127.0.0.1:$NGINX_PORT/api/health/" || { log "nginx did not come up"; exit 1; }
+    printf '{"selfie_flags": "%s", "selfie_cap": "%s", "selfie_bind": "127.0.0.1:%s (TCP; deploy: unix socket)", "nginx": "%s", "nginx_image": "%s", "nginx_listen": "127.0.0.1:%s (plain HTTP; deploy: 443 ssl http2)", "k6_local_ips": "127.0.1.1-127.0.1.250"}\n' \
+      "${SELFIE_FLAGS[*]}" "$SELFIE_CAP" "$SELFIE_PORT" "$(docker exec "$NGINX_NAME" nginx -v 2>&1)" "$NGINX_IMAGE" "$NGINX_PORT" \
+      >"$RUN_DIR/selfie_pool.json"
+    log "selfie pool up: gunicorn ${SELFIE_FLAGS[*]}, cap: $SELFIE_CAP; nginx on 127.0.0.1:$NGINX_PORT"
+  fi
 
   # Environment record for the report (names/versions only, no values).
   GUNICORN_FLAGS_TEXT="${GUNICORN_FLAGS[*]}" WORKER_CAP="$WORKER_CAP" WORKER_CONCURRENCY="$WORKER_CONCURRENCY" \
@@ -209,11 +302,17 @@ start_sampler() {
   "$PY" "$LT/sampler.py" --out "$RUN_DIR/$1/resources.csv" --gunicorn-pidfile "$RUN_DIR/gunicorn.pid" \
     --celery-pidfile "$RUN_DIR/celery.pid" --psql "$PSQL" --redis "$REDIS_CLI" &
   SAMPLER=$!
+  SAMPLERS=("$SAMPLER")
+  if ((SELFIE_POOL)); then
+    "$PY" "$LT/sampler.py" --out "$RUN_DIR/$1/resources-selfie-pool.csv" --gunicorn-pidfile "$RUN_DIR/gunicorn-selfie.pid" \
+      --gunicorn-cgroup &
+    SAMPLERS+=($!)
+  fi
 }
 stop_sampler() {
   ((REMOTE)) && return 0
-  kill -TERM "$SAMPLER" 2>/dev/null || true
-  wait "$SAMPLER" 2>/dev/null || true
+  kill -TERM "${SAMPLERS[@]}" 2>/dev/null || true
+  wait "${SAMPLERS[@]}" 2>/dev/null || true
 }
 reset_throttles() {
   # Throttle counters only (never the Celery queue), so one scenario's
@@ -227,12 +326,13 @@ k6_run() {  # scenario-dir script [extra -e args...]
   local code=0
   docker run --rm --network host --user "$(id -u):$(id -g)" \
     -v "$LT/k6:/scripts:ro" -v "$RUN_DIR:/results" "${k6_env[@]}" -e "LOADTEST_OUT=/results/$name" "$@" \
-    "$K6_IMAGE" run --quiet --out "csv=/results/$name/raw.csv.gz" "/scripts/$script" \
+    "$K6_IMAGE" run --quiet "${K6_RUN_ARGS[@]}" --out "csv=/results/$name/raw.csv.gz" "/scripts/$script" \
     >"$RUN_DIR/$name/k6.log" 2>&1 || code=$?
   echo "$code" >"$RUN_DIR/$name/k6.exit"
   log "$name: k6 exit $code ($( ((code == 99)) && echo 'thresholds failed' || true)) $(tail -n 1 "$RUN_DIR/$name/k6.log")"
 }
 mark() { printf '{"start": %s, "end": %s}\n' "$1" "$(date +%s)" >"$RUN_DIR/$2/window.json"; }
+K6_RUN_ARGS=()
 smoke_env() { ((SMOKE)) && printf '%s\n' "$@" || true; }
 
 # ---------------------------------------------------------------- scenarios
@@ -279,7 +379,14 @@ for scenario in "${SCENARIOS[@]}"; do
         selfie_venue) extra=(-e SELFIE_PROFILE=smoke -e LOADTEST_SINGLE_IP=1) ;;
         selfie_ramp) mapfile -t extra < <( ((SMOKE)) && printf '%s\n' -e SELFIE_PROFILE=smoke || printf '%s\n' -e SELFIE_PROFILE=ramp) ;;
       esac
+      if ((SELFIE_POOL)); then
+        # Through nginx, like the deploy kit; nginx's busy 503 is expected (counted separately).
+        extra+=(-e "LOADTEST_TARGET=http://127.0.0.1:$NGINX_PORT" -e SELFIE_BUSY_EXPECTED=1)
+        [[ "$scenario" == selfie ]] && extra+=(-e SELFIE_BIG=1)
+        K6_RUN_ARGS=(--local-ips 127.0.1.1-127.0.1.250)
+      fi
       k6_run "$scenario" selfie.js "${extra[@]}"
+      K6_RUN_ARGS=()
       stop_sampler ;;
     upload)
       reset_throttles; start_sampler upload
@@ -312,6 +419,14 @@ done
 # Gunicorn worker timeouts / restarts for the report.
 if ((!REMOTE)); then
   grep -cE "WORKER TIMEOUT|Worker \(pid:[0-9]+\) was sent SIG" "$RUN_DIR/gunicorn-error.log" >"$RUN_DIR/gunicorn-timeouts.txt" || true
+  for f in gunicorn-error gunicorn-selfie-error; do
+    [[ -f "$RUN_DIR/$f.log" ]] || continue
+    printf '{"log": "%s.log", "SIGSEGV": %s, "SIGABRT": %s, "SIGKILL": %s, "WORKER_TIMEOUT": %s}\n' "$f" \
+      "$(grep -c 'was sent SIGSEGV' "$RUN_DIR/$f.log" || true)" "$(grep -c 'was sent SIGABRT' "$RUN_DIR/$f.log" || true)" \
+      "$(grep -c 'was sent SIGKILL' "$RUN_DIR/$f.log" || true)" "$(grep -c 'WORKER TIMEOUT' "$RUN_DIR/$f.log" || true)" \
+      >"$RUN_DIR/$f.crashes.json"
+    log "crashes in $f.log: $(cat "$RUN_DIR/$f.crashes.json")"
+  done
   (cd "$BACKEND" && "$PY" "$LT/cleanup.py" --apply 2>&1 | grep cleanup: | tee -a "$RUN_DIR/run.log") || true
 fi
 "$PY" "$LT/report.py" --run-dir "$RUN_DIR" ${LOADTEST_REPORT_OUT:+--out "$LOADTEST_REPORT_OUT"} 2>&1 | tee -a "$RUN_DIR/run.log" || true

@@ -49,6 +49,8 @@ def parse_args():
     parser.add_argument("--upload-images", type=int, default=12, help="distinct generated photos (reused)")
     parser.add_argument("--selfie-photos", type=int, default=300)
     parser.add_argument("--embeddings-per-photo", type=int, default=4)
+    parser.add_argument("--big-selfies", type=int, default=0,
+                        help="camera-sized selfies just under the 8 MiB limit (selfie pool memory check)")
     return parser.parse_args()
 
 
@@ -213,6 +215,9 @@ def main():
         for i in range(5):
             selfie_files.append(images.generated_selfie(selfie_dir / f"selfie-{i}.jpg", 100 + i).name)
 
+    big_files = [images.camera_selfie(selfie_dir / f"camera-{i}.jpg", 300 + i).name
+                 for i in range(args.big_selfies)]
+
     upload_dir = run_dir / "upload_images"
     upload_files = [images.generated_photo(upload_dir / f"photo-{i}.jpg", 1000 + i).name
                     for i in range(args.upload_images)]
@@ -229,6 +234,8 @@ def main():
             "gallery_photos": GalleryMedia.objects.filter(event=selfie_event).count(),
             "embeddings": FaceEmbedding.objects.filter(media__event=selfie_event).count(),
             "face_fixtures": len(fixtures), "face_library": library, "files": selfie_files,
+            "big_files": big_files,
+            "big_file_bytes": [(selfie_dir / f).stat().st_size for f in big_files],
         },
         "upload_files": upload_files,
         "upload_file_bytes": sum((upload_dir / f).stat().st_size for f in upload_files),
